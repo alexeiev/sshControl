@@ -59,6 +59,8 @@ No GitHub, selecione `alexeiev/sshControl:dev` como **base** e a branch do seu f
 
 Nos PRs para `dev`, a CI valida o resultado do merge com a base. O check `Go Test` roda a suíte Go com detector de corridas, compila o binário e executa `--help` e `--version`. O check `Golangci-lint` verifica o diff e novos apontamentos de lint, e o `Govulncheck` analisa vulnerabilidades alcançáveis. O CodeQL e a validação do instalador também rodam nesse fluxo.
 
+Quando a CI obrigatória termina com falha, o GitHub fecha o PR automaticamente e publica um comentário com o link para a execução. Corrija a falha, atualize a branch do seu fork e abra um novo PR para `dev`. Quando os checks obrigatórios passam, o PR fica aberto para um mantenedor revisar e aprovar. A primeira execução de um PR externo pode aguardar autorização de um mantenedor, conforme a configuração do GitHub Actions.
+
 ## Mantenha o PR atualizado
 
 Se a base avançar durante a revisão, traga a versão mais recente de `dev` para a branch do PR.
@@ -71,7 +73,7 @@ git merge upstream/dev
 
 Se o Git apontar conflitos, use `git status` para localizar os arquivos. Resolva cada conflito considerando tanto a mudança do PR quanto o comportamento que já está em `dev`. Marque os arquivos resolvidos com `git add` e finalize com `git merge --continue`. Se precisar desfazer a tentativa antes de concluir o merge, use `git merge --abort`.
 
-O GitHub bloqueia o merge e aguarda a resolução de conflitos antes de executar os workflows de PR. Depois de resolver os conflitos, rode novamente a validação local e execute `git push` para atualizar o mesmo PR. Se a atualização alterar o conteúdo revisado, peça uma nova revisão no PR. [Execução de workflows em pull requests](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
+O GitHub bloqueia o merge e aguarda a resolução de conflitos antes de executar os workflows de PR. Depois de resolver os conflitos, rode novamente a validação local e execute `git push` para atualizar a branch. Se o PR continuar aberto, o GitHub o atualiza automaticamente. Se a CI já o fechou, abra um novo PR. Se a atualização alterar o conteúdo revisado, peça uma nova revisão. [Execução de workflows em pull requests](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
 
 ## Adoção do fluxo pelos mantenedores
 
