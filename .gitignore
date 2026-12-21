@@ -5,3 +5,5 @@ docs_int/
 *.md
 !README.md
 !CHANGELOG.md
+!/CONTRIBUTING.md
+!/.github/pull_request_template.md

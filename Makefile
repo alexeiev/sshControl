@@ -11,11 +11,15 @@ GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 # Flags de build para injetar informações de versão
 LDFLAGS := -ldflags "-X main.version=$(VERSION) -X main.buildDate=$(BUILD_DATE) -X main.gitCommit=$(GIT_COMMIT)"
 
-.PHONY: help
+.PHONY: help build build-local
 help:
 	@echo "Makefile commands:"
 	@echo "  make build    - Build the Go binaries for amd64 and arm64 architectures"
+	@echo "  make build-local - Compila o binário para o sistema atual em bin/local/sc"
 
+build-local:
+	@mkdir -p "$(DIR_BIN)/local"
+	@go build $(LDFLAGS) -o "$(DIR_BIN)/local/sc" .
 
 build:
 	@GOOS=linux GOARCH=$(AMD) go build $(LDFLAGS) -o bin/$(AMD)/sc .
