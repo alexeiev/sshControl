@@ -1070,12 +1070,17 @@ O comando:
 
 ### Build Local
 
+Use o binário compilado para testar mudanças durante o desenvolvimento.
+
+```bash
+make build-local
+./bin/local/sc --help
+./bin/local/sc --version
+```
+
 ```bash
 # Compila para Linux e macOS
 make build
-
-# Executa sem compilar
-go run .
 
 # Build com versão customizada
 VERSION=v1.1.0 make build
@@ -1083,13 +1088,13 @@ VERSION=v1.1.0 make build
 
 ### Qualidade e segurança na CI
 
-O workflow `CI` executa três checks em pushes para `main` e em Pull Requests: testes Go, `golangci-lint` e `govulncheck`. As ferramentas são gratuitas e não precisam de conta ou token externo.
+O workflow `CI` executa testes Go, `golangci-lint` e `govulncheck` em pushes e PRs para `main` e `dev`. Nos PRs, a CI testa o resultado do merge com a base e verifica o diff.
 
-- **Testes Go**: executa a suíte com o detector de condições de corrida (`-race`) e publica `coverage.out` no artefato `go-coverage`. Os testes de SFTP usam servidores locais e arquivos temporários; os testes da CLI verificam o usuário e a senha que chegam à autenticação SSH.
+- **Testes Go**: executa a suíte com o detector de condições de corrida (`-race`), compila o binário e verifica `--help` e `--version`. Publica `coverage.out` no artefato `go-coverage`. Os testes de SFTP usam servidores locais e arquivos temporários, e os testes da CLI verificam o usuário e a senha que chegam à autenticação SSH.
 - **golangci-lint v2.15.0**: usa as regras de `.golangci.yml` (`errcheck`, `govet`, `ineffassign`, `staticcheck` e `unused`). Cada execução disponibiliza o relatório JSON completo no artefato `golangci-lint-report`. Os apontamentos existentes continuam visíveis; novas ocorrências nas linhas alteradas fazem o check falhar, comparando com a base do PR ou com o commit anterior ao push.
 - **govulncheck v1.9.0**: consulta a base de vulnerabilidades do Go e falha quando encontra vulnerabilidades conhecidas alcançáveis pelo código. Também informa problemas em dependências que não parecem ser chamados pelo projeto.
 
-O workflow **CodeQL** complementa esses checks com análise de segurança do código Go e dos workflows do GitHub Actions, usando as regras padrão. Ele executa nos PRs para `main`, em pushes para `main`, semanalmente e sob demanda pela aba Actions. Os resultados ficam em **Security → Code scanning**, separados por linguagem.
+O workflow **CodeQL** complementa esses checks com análise de segurança do código Go e dos workflows do GitHub Actions, usando as regras padrão. Ele executa em PRs e pushes para `main` e `dev`, semanalmente na branch padrão e sob demanda pela aba Actions. Os resultados ficam em **Security → Code scanning**, separados por linguagem.
 
 O badge CodeQL mostra o status da execução na `main`; uma execução bem-sucedida ainda pode gerar alertas que precisam ser analisados e tratados.
 
@@ -1102,15 +1107,17 @@ go tool cover -func=coverage.out
 # Auditoria completa: retorna erro enquanto houver apontamentos existentes
 golangci-lint run
 
-# Apenas novas ocorrências em relação à main
-git fetch origin
-golangci-lint run --new-from-rev=origin/main
+# Apenas novas ocorrências em relação à base do PR (em um fork com upstream configurado)
+git fetch upstream dev
+golangci-lint run --new-from-rev=upstream/dev
 
 go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
 govulncheck ./...
 ```
 
 ### Criar uma Release
+
+Mantenedores publicam releases a partir de tags `v*` que apontam para commits já integrados em `main`. Pushes e PRs para `dev` executam apenas os workflows de validação.
 
 ```bash
 # 1. Commite todas as mudanças
@@ -1141,12 +1148,7 @@ Este projeto é distribuído sob a licença GPL-3.0. Veja o arquivo [LICENSE](ht
 
 ## Contribuindo
 
-Contribuições são bem-vindas! Por favor:
-1. Fork o projeto
-2. Crie uma branch para sua feature
-3. Commit suas mudanças
-4. Push para a branch
-5. Abra um Pull Request
+Contribuições são bem-vindas! O [guia de contribuição](CONTRIBUTING.md) descreve como compilar e testar o binário localmente e como abrir e atualizar PRs destinados à branch `dev`.
 
 ## Changelog
 
