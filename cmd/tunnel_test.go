@@ -295,8 +295,28 @@ func TestTunnelSessionEndToEnd(t *testing.T) {
 	sshConn.InteractivePasswordAllowed = false
 	session := NewTunnelSession(sshConn, "test-jump", freePort(t))
 
-	if err := session.open(); err != nil {
+	stateDir := t.TempDir()
+	proxyConfigPath, err := session.open(stateDir)
+	if err != nil {
 		t.Fatalf("open retornou erro: %v", err)
+	}
+	if filepath.Dir(proxyConfigPath) != stateDir {
+		t.Fatal("configuração SOCKS5 criada fora do diretório de estado")
+	}
+	info, err := os.Stat(proxyConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		t.Fatalf("modo da configuração SOCKS5 = %v, esperado arquivo privado", info.Mode())
+	}
+	contents, err := os.ReadFile(proxyConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "socks5-hostname = \"" + session.listener.Addr().String() + "\"\nproxy-user = \"" + socks5Username + ":" + session.socksPassword + "\"\n"
+	if string(contents) != want || session.socksPassword == "" {
+		t.Fatal("configuração SOCKS5 não corresponde à sessão ativa")
 	}
 	served := make(chan string, 1)
 	go func() {

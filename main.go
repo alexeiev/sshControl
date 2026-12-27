@@ -122,7 +122,7 @@ var tunnelCmd = &cobra.Command{
 	Short: "Abre um tunnel SSH com proxy SOCKS5 local via jump host",
 	Long: `Abre um tunnel SSH com o jump host informado e disponibiliza um proxy SOCKS5
 local (padrão: localhost:4000) para clientes com autenticação por usuário e senha.
-Use o usuário sc e a senha de sessão exibida na abertura do tunnel.
+Use o usuário sc e a senha no arquivo privado indicado na abertura do tunnel.
 
 O tunnel roda em background. Use -v para rodar em foreground exibindo o tráfego.
 
@@ -404,8 +404,8 @@ PORT FORWARD (Túnel SSH)
 TUNNEL SOCKS5 (Proxy via Jump Host)
   Abre um tunnel SSH com um jump host e disponibiliza um proxy SOCKS5 local
   (padrão: localhost:4000). Roda em background. O cliente SOCKS5 precisa
-  oferecer autenticação por usuário e senha. Use o usuário sc e a senha
-  exibida no início de cada sessão.
+  oferecer autenticação por usuário e senha. Ao abrir o tunnel, o sc indica
+  um arquivo privado com as credenciais da sessão, compatível com curl --config.
 
   Sintaxe: sc tunnel -j <jump_host> [flags]
 

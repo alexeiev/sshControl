@@ -887,11 +887,11 @@ config:
 **Configurando o cliente SOCKS5**
 
 - Configure o proxy em `127.0.0.1` na porta `4000` (ou na porta escolhida).
-- Use o usuário `sc` e a senha exibida ao abrir o tunnel, tanto em foreground quanto em background. A senha é gerada a cada abertura e vale enquanto o tunnel estiver ativo. Clientes que oferecem apenas SOCKS5 sem autenticação precisam de suporte a usuário e senha para usar o proxy.
-- Configure o cliente para resolver nomes pelo proxy, no jump host. Para testar com curl, copie o comando abaixo e informe a senha da sessão no prompt.
+- Use o usuário `sc` e a senha no arquivo privado indicado ao abrir o tunnel, tanto em foreground quanto em background. O arquivo fica acessível ao usuário local e é removido quando o tunnel encerra normalmente.
+- Configure o cliente para resolver nomes pelo proxy, no jump host. Com curl, passe o caminho indicado na abertura do tunnel a `--config`.
 
 ```bash
-curl --socks5-hostname 127.0.0.1:4000 --proxy-user sc https://ifconfig.me
+curl --config /caminho/para/socks5-sessao.conf https://ifconfig.me
 ```
 
 **Características**:
