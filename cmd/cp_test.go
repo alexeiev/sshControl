@@ -254,3 +254,59 @@ func TestFileTransferUploadMultiple(t *testing.T) {
 		}
 	}
 }
+
+func TestValidDownloadEntryName(t *testing.T) {
+	tests := []struct {
+		name  string
+		valid bool
+	}{
+		{name: "arquivo.txt", valid: true},
+		{name: ".config", valid: true},
+		{name: "nome com espaço", valid: true},
+		{name: ""},
+		{name: "."},
+		{name: ".."},
+		{name: "pasta/arquivo"},
+		{name: "/arquivo"},
+		{name: "nome\x00inválido"},
+	}
+	for _, tt := range tests {
+		if got := validDownloadEntryName(tt.name); got != tt.valid {
+			t.Errorf("validDownloadEntryName(%q) = %t, esperado %t", tt.name, got, tt.valid)
+		}
+	}
+}
+
+func TestRecursiveDownloadKeepsWritesWithinDestination(t *testing.T) {
+	t.Parallel()
+	address, key, remoteRoot := startTestSFTPServer(t, "selected-user")
+	connection := transferTestConnection(t, address, trustedTestHostKeys(t, map[string]ssh.PublicKey{address: key}), nil)
+	const filename = "relatorio.txt"
+	if err := os.WriteFile(filepath.Join(remoteRoot, filename), []byte("relatório"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	local := t.TempDir()
+	destination := filepath.Join(local, "download")
+	if err := os.Mkdir(destination, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const preservedContent = "conteúdo preservado"
+	adjacentFile := filepath.Join(local, filename)
+	if err := os.WriteFile(adjacentFile, []byte(preservedContent), 0600); err != nil {
+		t.Fatal(err)
+	}
+	linkTarget, err := filepath.Rel(destination, adjacentFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(linkTarget, filepath.Join(destination, filename)); err != nil {
+		t.Fatal(err)
+	}
+
+	transfer := &FileTransfer{LocalPath: destination, RemotePath: remoteRoot, Recursive: true}
+	if err := transfer.Download(connection); err == nil || !strings.Contains(err.Error(), "erro ao criar arquivo local") {
+		t.Fatalf("esperava falha ao abrir o destino local, obtive %v", err)
+	}
+	assertTransferContent(t, adjacentFile, preservedContent)
+}
