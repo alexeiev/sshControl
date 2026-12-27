@@ -177,7 +177,7 @@ func (ft *FileTransfer) Download(sshConn *SSHConnection) error {
 		if err != nil {
 			return fmt.Errorf("erro ao abrir diretório de download: %w", err)
 		}
-		defer localRoot.Close()
+		defer func() { _ = localRoot.Close() }()
 		return ft.downloadDir(sftpClient, localRoot, remotePath, ".", hostLabel)
 	}
 
