@@ -38,6 +38,43 @@ func TestCLIHelperProcess(t *testing.T) {
 	os.Exit(0)
 }
 
+func TestActionValidateWorksWithoutConfig(t *testing.T) {
+	dir := t.TempDir()
+	profile := filepath.Join(dir, "perfil-ainda-ausente")
+	file := filepath.Join(dir, "linux.health.yaml")
+	const action = `schema_version: 1
+id: linux.health
+description: Mostra a carga média dos hosts Linux.
+target: linux-fleet
+command: ["uptime"]
+`
+	if err := os.WriteFile(file, []byte(action), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name string
+		args []string
+		want string
+		fail bool
+	}{
+		{"action válida", []string{file}, "Action válida: linux.health", false},
+		{"flag de SSH", []string{"--ignore-host-key", file}, "--ignore-host-key não é aceito", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			args := append([]string{"-test.run=^TestCLIHelperProcess$", "--", "action", "validate"}, test.args...)
+			process := exec.CommandContext(t.Context(), os.Args[0], args...)
+			process.Env = append(os.Environ(), "SSHCONTROL_TEST_CLI_PROCESS=1", "SCCONFIG="+profile)
+			output, err := process.CombinedOutput()
+			if (err != nil) != test.fail || !strings.Contains(string(output), test.want) {
+				t.Fatalf("sc action validate: %v\n%s", err, output)
+			}
+		})
+	}
+	if _, err := os.Stat(profile); !os.IsNotExist(err) {
+		t.Fatalf("o perfil ausente não deveria ser criado; Stat: %v", err)
+	}
+}
+
 func TestSubcommandUserSelectionReachesSSH(t *testing.T) {
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

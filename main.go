@@ -515,6 +515,7 @@ func init() {
 	rootCmd.AddCommand(cpCmd)
 	rootCmd.AddCommand(pfCmd)
 	rootCmd.AddCommand(tunnelCmd)
+	rootCmd.AddCommand(cmd.NewActionCommand())
 	tunnelCmd.AddCommand(tunnelStopCmd)
 	tunnelCmd.AddCommand(tunnelStatusCmd)
 	cpCmd.AddCommand(cpDownCmd)

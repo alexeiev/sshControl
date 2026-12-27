@@ -87,11 +87,13 @@ SCCONFIG=/diretorio-local/producao.yaml sc -s
 unset SCCONFIG
 ```
 
-Quando `SCCONFIG` está definida e não está vazia, o arquivo indicado tem prioridade em todos os comandos. Se a variável estiver ausente ou vazia, o caminho padrão é usado. Caminhos relativos e caminhos iniciados por `~/` também são aceitos.
+Quando `SCCONFIG` está definida e não está vazia, o arquivo indicado tem prioridade nos comandos que usam o inventário. Se a variável estiver ausente ou vazia, o caminho padrão é usado. Caminhos relativos e caminhos iniciados por `~/` também são aceitos.
 
 Se o arquivo escolhido não existir, seus diretórios e um template serão criados automaticamente. A migração de configuração e o salvamento de hosts com `auto_create` também usam esse arquivo. Erros ao acessar o caminho informado são exibidos sem recorrer ao arquivo padrão.
 
 Os logs e o estado dos tunnels continuam em `~/.sshControl/tunnels`, independentemente de `SCCONFIG`.
+
+Para verificar uma definição YAML de action offline, use `sc action validate <arquivo>`. Os campos aceitos estão no [JSON Schema da action v1](internal/actions/action-v1.schema.json).
 
 ### Exemplo de Configuração
 
