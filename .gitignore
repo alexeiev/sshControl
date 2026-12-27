@@ -8,3 +8,5 @@ docs_int/
 !CHANGELOG.md
 !/CONTRIBUTING.md
 !/.github/pull_request_template.md
+!/.agents/skills/sshcontrol/SKILL.md
+!/.agents/skills/sshcontrol/references/*.md

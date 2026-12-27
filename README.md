@@ -124,6 +124,8 @@ codex mcp add sshcontrol --env SCCONFIG=/caminho/do/perfil -- /caminho/do/sc mcp
 
 O cliente inicia `sc mcp` como subprocesso e se comunica por `stdio`. Cada action aprovada aparece como uma ferramenta, por exemplo `sc.linux.health`. Novas aprovações e revisões ficam disponíveis após reconectar. A revogação de uma action, a alteração do vínculo ou o desligamento do MCP no perfil bloqueiam novas chamadas, inclusive a partir de uma listagem em cache.
 
+Ao abrir este repositório no Codex, use `$sshcontrol` para operar a CLI ou criar e validar actions YAML. A [skill sshcontrol](.agents/skills/sshcontrol/SKILL.md) inclui um exemplo OpenShift com definição portátil, vínculo local e amostra para testar o destaque de CPU offline.
+
 ### Exemplo de Configuração
 
 ```yaml
