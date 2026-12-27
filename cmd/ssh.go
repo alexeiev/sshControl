@@ -25,7 +25,7 @@ type SSHConnection struct {
 	Host                       string
 	Port                       int
 	SSHKeys                    []string // Múltiplas chaves SSH para tentar autenticação
-	Password                   string   // Senha pré-fornecida (opcional)
+	Password                   string   // Senha pré-fornecida apenas para o destino (opcional)
 	JumpHost                   *config.JumpHost
 	JumpHostSSHKeys            []string // Múltiplas chaves SSH para o jump host
 	Command                    string
@@ -180,11 +180,14 @@ func (s *SSHConnection) ExecuteCommand() (resultErr error) {
 
 // createSSHConfig cria a configuração do cliente SSH
 func (s *SSHConnection) createSSHConfig() (*ssh.ClientConfig, error) {
-	return s.createSSHConfigWithContext(fmt.Sprintf("%s@%s:%d", s.User, s.Host, s.Port))
+	address := net.JoinHostPort(s.Host, fmt.Sprint(s.Port))
+	context := fmt.Sprintf("%s@%s:%d", s.User, s.Host, s.Port)
+	authMethods := s.createAuthMethods(s.SSHKeys, s.Password, context)
+	return s.createSSHConfigForHost(s.User, address, authMethods)
 }
 
 // createAuthMethods cria os métodos de autenticação para SSH
-func (s *SSHConnection) createAuthMethods(sshKeyPaths []string, context string) []ssh.AuthMethod {
+func (s *SSHConnection) createAuthMethods(sshKeyPaths []string, password, context string) []ssh.AuthMethod {
 	authMethods := []ssh.AuthMethod{}
 	var authNames []string
 
@@ -222,9 +225,8 @@ func (s *SSHConnection) createAuthMethods(sshKeyPaths []string, context string) 
 	}
 
 	// Adiciona autenticação por senha
-	if s.Password != "" {
-		// Se a senha foi pré-fornecida, usa ela diretamente
-		authMethods = append(authMethods, ssh.Password(s.Password))
+	if password != "" {
+		authMethods = append(authMethods, ssh.Password(password))
 		s.debugLog("Senha: pré-fornecida")
 		authNames = append(authNames, "password (pré-fornecida)")
 	} else if s.InteractivePasswordAllowed {
@@ -248,26 +250,31 @@ func (s *SSHConnection) createAuthMethods(sshKeyPaths []string, context string) 
 	return authMethods
 }
 
-// createSSHConfigWithContext cria a configuração do cliente SSH com contexto para prompts
-func (s *SSHConnection) createSSHConfigWithContext(context string) (*ssh.ClientConfig, error) {
-	authMethods := s.createAuthMethods(s.SSHKeys, context)
+// createSSHConfigForHost aplica a mesma verificação de identidade a cada conexão.
+func (s *SSHConnection) createSSHConfigForHost(user, address string, authMethods []ssh.AuthMethod) (*ssh.ClientConfig, error) {
 	hostKeyCallback, err := s.hostKeyCallback()
 	if err != nil {
 		return nil, err
 	}
-	hostKeyAlgorithms, err := s.hostKeyAlgorithms(net.JoinHostPort(s.Host, fmt.Sprint(s.Port)))
+	hostKeyAlgorithms, err := s.hostKeyAlgorithms(address)
 	if err != nil {
 		return nil, err
 	}
-
-	config := &ssh.ClientConfig{
-		User:              s.User,
+	return &ssh.ClientConfig{
+		User:              user,
 		Auth:              authMethods,
 		HostKeyCallback:   hostKeyCallback,
 		HostKeyAlgorithms: hostKeyAlgorithms,
-	}
+	}, nil
+}
 
-	return config, nil
+// createJumpHostSSHConfig configura a autenticação do salto separadamente.
+func (s *SSHConnection) createJumpHostSSHConfig(address string) (*ssh.ClientConfig, error) {
+	jump := s.JumpHost
+	s.debugLog("Preparando autenticação do Jump Host: %s (%s@%s:%d)", jump.Name, jump.User, jump.Host, jump.Port)
+	context := fmt.Sprintf("%s@%s (Jump Host)", jump.User, jump.Host)
+	authMethods := s.createAuthMethods(s.JumpHostSSHKeys, "", context)
+	return s.createSSHConfigForHost(jump.User, address, authMethods)
 }
 
 // dial conecta ao host (via Jump Host se necessário)
@@ -286,26 +293,10 @@ func (s *SSHConnection) dial(config *ssh.ClientConfig) (*ssh.Client, error) {
 		return client, nil
 	}
 
-	// Cria métodos de autenticação específicos para o Jump Host
-	s.debugLog("Preparando autenticação do Jump Host: %s (%s@%s:%d)", s.JumpHost.Name, s.JumpHost.User, s.JumpHost.Host, s.JumpHost.Port)
-	jumpAuthMethods := s.createAuthMethods(s.JumpHostSSHKeys, fmt.Sprintf("%s@%s (Jump Host)", s.JumpHost.User, s.JumpHost.Host))
-
-	hostKeyCallback, err := s.hostKeyCallback()
-	if err != nil {
-		return nil, err
-	}
-
-	// Cria configuração separada para Jump Host
 	jumpAddress := net.JoinHostPort(s.JumpHost.Host, fmt.Sprint(s.JumpHost.Port))
-	jumpHostKeyAlgorithms, err := s.hostKeyAlgorithms(jumpAddress)
+	jumpConfig, err := s.createJumpHostSSHConfig(jumpAddress)
 	if err != nil {
 		return nil, err
-	}
-	jumpConfig := &ssh.ClientConfig{
-		User:              s.JumpHost.User,
-		Auth:              jumpAuthMethods,
-		HostKeyCallback:   hostKeyCallback,
-		HostKeyAlgorithms: jumpHostKeyAlgorithms,
 	}
 
 	// Conecta ao Jump Host
@@ -558,6 +549,38 @@ func readConfiguredPublicKeys(sshKeys []string, debugLog func(string, ...interfa
 	return pubKeys
 }
 
+// missingAuthorizedKeys compara o material público e mantém a linha local de cada chave ausente.
+func missingAuthorizedKeys(existing []byte, configured []string) []string {
+	known := make(map[string]struct{})
+	for len(existing) > 0 {
+		key, _, _, rest, err := ssh.ParseAuthorizedKey(existing)
+		if err != nil {
+			break
+		}
+		known[string(key.Marshal())] = struct{}{}
+		existing = rest
+	}
+
+	var missing []string
+	for _, line := range configured {
+		// Cada arquivo .pub deve fornecer uma única entrada de chave pública.
+		if strings.ContainsAny(line, "\r\n") {
+			continue
+		}
+		key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+		if err != nil {
+			continue
+		}
+		identity := string(key.Marshal())
+		if _, exists := known[identity]; exists {
+			continue
+		}
+		known[identity] = struct{}{}
+		missing = append(missing, line)
+	}
+	return missing
+}
+
 // installPublicKeyIfNeeded instala a chave pública no servidor remoto se ainda não estiver presente
 func (s *SSHConnection) installPublicKeyIfNeeded(client *ssh.Client) error {
 	// Se não há chave SSH configurada, não faz nada
@@ -594,35 +617,22 @@ func (s *SSHConnection) installPublicKeyIfNeeded(client *ssh.Client) error {
 		s.debugLog("Não foi possível ajustar permissão de %s: %v", sshDir, err)
 	}
 
-	existingKeys := make(map[string]struct{})
+	var existing []byte
 	if remoteFile, err := sftpClient.Open(authorizedKeysPath); err == nil {
 		defer remoteFile.Close()
 
-		content, readErr := io.ReadAll(remoteFile)
+		var readErr error
+		existing, readErr = io.ReadAll(remoteFile)
 		if readErr != nil {
 			return fmt.Errorf("erro ao ler authorized_keys remoto: %w", readErr)
-		}
-
-		for _, line := range strings.Split(string(content), "\n") {
-			line = strings.TrimSpace(line)
-			if line != "" {
-				existingKeys[line] = struct{}{}
-			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("erro ao abrir authorized_keys remoto: %w", err)
 	}
 
-	var missingKeys []string
-	for _, pubKey := range pubKeys {
-		if _, exists := existingKeys[pubKey]; exists {
-			continue
-		}
-		missingKeys = append(missingKeys, pubKey)
-	}
-
+	missingKeys := missingAuthorizedKeys(existing, pubKeys)
 	if len(missingKeys) == 0 {
-		s.debugLog("Todas as chaves públicas configuradas já estão instaladas no servidor")
+		s.debugLog("Nenhuma chave pública válida precisa ser instalada no servidor")
 		return nil
 	}
 
@@ -633,16 +643,25 @@ func (s *SSHConnection) installPublicKeyIfNeeded(client *ssh.Client) error {
 	}
 	defer remoteFile.Close()
 
-	if len(existingKeys) > 0 {
-		if _, err := remoteFile.Write([]byte("\n")); err != nil {
-			return fmt.Errorf("erro ao preparar separador em authorized_keys: %w", err)
-		}
+	// Alguns servidores SFTP usam o deslocamento enviado mesmo com O_APPEND.
+	offset, err := remoteFile.Seek(0, io.SeekEnd)
+	if err != nil {
+		return fmt.Errorf("erro ao localizar o fim de authorized_keys: %w", err)
+	}
+	if offset != int64(len(existing)) {
+		return errors.New("authorized_keys mudou durante a verificação de chaves públicas")
 	}
 
+	var added strings.Builder
+	if len(existing) > 0 && existing[len(existing)-1] != '\n' {
+		added.WriteByte('\n')
+	}
 	for _, pubKey := range missingKeys {
-		if _, err := remoteFile.Write([]byte(pubKey + "\n")); err != nil {
-			return fmt.Errorf("erro ao adicionar chave pública em authorized_keys: %w", err)
-		}
+		added.WriteString(pubKey)
+		added.WriteByte('\n')
+	}
+	if _, err := io.WriteString(remoteFile, added.String()); err != nil {
+		return fmt.Errorf("erro ao adicionar chaves públicas em authorized_keys: %w", err)
 	}
 
 	if err := sftpClient.Chmod(authorizedKeysPath, 0600); err != nil {

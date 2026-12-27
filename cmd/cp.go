@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -169,14 +171,22 @@ func (ft *FileTransfer) Download(sshConn *SSHConnection) error {
 		if !ft.Recursive {
 			return fmt.Errorf("'%s' é um diretório. Use -r para copiar recursivamente", remotePath)
 		}
-		return ft.downloadDir(sftpClient, remotePath, ft.LocalPath, hostLabel)
+		if err := os.MkdirAll(ft.LocalPath, 0755); err != nil {
+			return fmt.Errorf("erro ao criar diretório local: %w", err)
+		}
+		localRoot, err := os.OpenRoot(ft.LocalPath)
+		if err != nil {
+			return fmt.Errorf("erro ao abrir diretório de download: %w", err)
+		}
+		defer func() { _ = localRoot.Close() }()
+		return ft.downloadDir(sftpClient, localRoot, remotePath, ".", hostLabel)
 	}
 
-	return ft.downloadFile(sftpClient, remotePath, ft.LocalPath, hostLabel)
+	return ft.downloadFile(sftpClient, nil, remotePath, ft.LocalPath, hostLabel)
 }
 
-// downloadFile baixa um único arquivo
-func (ft *FileTransfer) downloadFile(sftpClient *sftp.Client, remotePath, localPath, hostLabel string) error {
+// downloadFile usa caminhos relativos à raiz durante downloads recursivos.
+func (ft *FileTransfer) downloadFile(sftpClient *sftp.Client, localRoot *os.Root, remotePath, localPath, hostLabel string) error {
 	// Abre arquivo remoto
 	remoteFile, err := sftpClient.Open(remotePath)
 	if err != nil {
@@ -190,22 +200,27 @@ func (ft *FileTransfer) downloadFile(sftpClient *sftp.Client, remotePath, localP
 		return fmt.Errorf("erro ao obter informações do arquivo: %w", err)
 	}
 
+	stat, create := os.Stat, os.Create
+	if localRoot != nil {
+		stat, create = localRoot.Stat, localRoot.Create
+	}
+
 	// Determina o caminho local
 	destPath := localPath
-	localInfo, err := os.Stat(localPath)
+	localInfo, err := stat(localPath)
 	if err == nil && localInfo.IsDir() {
 		// Se destino é diretório, usa o mesmo nome do arquivo remoto
 		destPath = filepath.Join(localPath, filepath.Base(remotePath))
 	} else if os.IsNotExist(err) {
 		// Se não existe, verifica se o pai existe
 		parentDir := filepath.Dir(localPath)
-		if _, err := os.Stat(parentDir); os.IsNotExist(err) {
+		if _, err := stat(parentDir); os.IsNotExist(err) {
 			return fmt.Errorf("diretório pai '%s' não existe", parentDir)
 		}
 	}
 
 	// Cria arquivo local
-	localFile, err := os.Create(destPath)
+	localFile, err := create(destPath)
 	if err != nil {
 		return fmt.Errorf("erro ao criar arquivo local: %w", err)
 	}
@@ -221,12 +236,7 @@ func (ft *FileTransfer) downloadFile(sftpClient *sftp.Client, remotePath, localP
 }
 
 // downloadDir baixa um diretório recursivamente
-func (ft *FileTransfer) downloadDir(sftpClient *sftp.Client, remotePath, localPath, hostLabel string) error {
-	// Cria diretório local se não existir
-	if err := os.MkdirAll(localPath, 0755); err != nil {
-		return fmt.Errorf("erro ao criar diretório local: %w", err)
-	}
-
+func (ft *FileTransfer) downloadDir(sftpClient *sftp.Client, localRoot *os.Root, remotePath, localPath, hostLabel string) error {
 	// Lista arquivos do diretório remoto
 	entries, err := sftpClient.ReadDir(remotePath)
 	if err != nil {
@@ -234,15 +244,22 @@ func (ft *FileTransfer) downloadDir(sftpClient *sftp.Client, remotePath, localPa
 	}
 
 	for _, entry := range entries {
-		remoteEntryPath := filepath.Join(remotePath, entry.Name())
-		localEntryPath := filepath.Join(localPath, entry.Name())
+		name := entry.Name()
+		if !validDownloadEntryName(name) {
+			return fmt.Errorf("nome de entrada SFTP inválido: %q", name)
+		}
+		remoteEntryPath := path.Join(remotePath, name)
+		localEntryPath := filepath.Join(localPath, name)
 
 		if entry.IsDir() {
-			if err := ft.downloadDir(sftpClient, remoteEntryPath, localEntryPath, hostLabel); err != nil {
+			if err := localRoot.MkdirAll(localEntryPath, 0755); err != nil {
+				return fmt.Errorf("erro ao criar diretório local: %w", err)
+			}
+			if err := ft.downloadDir(sftpClient, localRoot, remoteEntryPath, localEntryPath, hostLabel); err != nil {
 				return err
 			}
 		} else {
-			if err := ft.downloadFile(sftpClient, remoteEntryPath, localEntryPath, hostLabel); err != nil {
+			if err := ft.downloadFile(sftpClient, localRoot, remoteEntryPath, localEntryPath, hostLabel); err != nil {
 				return err
 			}
 		}
@@ -251,15 +268,47 @@ func (ft *FileTransfer) downloadDir(sftpClient *sftp.Client, remotePath, localPa
 	return nil
 }
 
+func validDownloadEntryName(name string) bool {
+	// Cada entrada é um único componente tanto no servidor SFTP quanto no sistema local.
+	return name != "." && filepath.IsLocal(name) && path.Base(name) == name &&
+		filepath.Base(name) == name && !strings.ContainsRune(name, 0)
+}
+
 // Upload envia um arquivo ou diretório para o servidor remoto
 func (ft *FileTransfer) Upload(sshConn *SSHConnection) error {
 	sshConn.debugLog("Iniciando upload SFTP")
 	sshConn.debugLog("Local: %s | Remoto: %s | Recursivo: %v", ft.LocalPath, ft.RemotePath, ft.Recursive)
 
-	// Verifica se arquivo/diretório local existe
 	localInfo, err := os.Stat(ft.LocalPath)
 	if err != nil {
 		return fmt.Errorf("erro ao acessar '%s': %w", ft.LocalPath, err)
+	}
+	var localRoot *os.Root
+	if localInfo.IsDir() {
+		if !ft.Recursive {
+			return fmt.Errorf("'%s' é um diretório. Use -r para copiar recursivamente", ft.LocalPath)
+		}
+		// Remove separadores finais para que Lstat identifique também links para diretórios.
+		localPath := filepath.Clean(ft.LocalPath)
+		sourceInfo, err := os.Lstat(localPath)
+		if err != nil {
+			return fmt.Errorf("erro ao verificar diretório de upload: %w", err)
+		}
+		if sourceInfo.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("upload recursivo recusa link simbólico como diretório de origem: %q", localPath)
+		}
+		localRoot, err = os.OpenRoot(localPath)
+		if err != nil {
+			return fmt.Errorf("erro ao abrir diretório de upload: %w", err)
+		}
+		defer func() { _ = localRoot.Close() }()
+		rootInfo, err := localRoot.Stat(".")
+		if err != nil {
+			return fmt.Errorf("erro ao verificar diretório de upload: %w", err)
+		}
+		if !os.SameFile(localInfo, rootInfo) {
+			return fmt.Errorf("diretório de upload mudou antes de ser aberto: %q", localPath)
+		}
 	}
 
 	// Cria a configuração SSH
@@ -287,14 +336,11 @@ func (ft *FileTransfer) Upload(sshConn *SSHConnection) error {
 
 	hostLabel := fmt.Sprintf("%s@%s", sshConn.User, sshConn.Host)
 
-	if localInfo.IsDir() {
-		if !ft.Recursive {
-			return fmt.Errorf("'%s' é um diretório. Use -r para copiar recursivamente", ft.LocalPath)
-		}
-		return ft.uploadDir(sftpClient, ft.LocalPath, ft.RemotePath, hostLabel)
+	if localRoot != nil {
+		return ft.uploadDir(sftpClient, localRoot, ft.RemotePath, hostLabel)
 	}
 
-	return ft.uploadFile(sftpClient, ft.LocalPath, ft.RemotePath, hostLabel)
+	return ft.uploadFile(sftpClient, nil, ft.LocalPath, ft.RemotePath, hostLabel)
 }
 
 // expandRemotePath expande ~ para o diretório home do usuário remoto
@@ -329,18 +375,25 @@ func expandRemotePath(sftpClient *sftp.Client, remotePath string) string {
 }
 
 // uploadFile envia um único arquivo
-func (ft *FileTransfer) uploadFile(sftpClient *sftp.Client, localPath, remotePath, hostLabel string) error {
+func (ft *FileTransfer) uploadFile(sftpClient *sftp.Client, localRoot *os.Root, localPath, remotePath, hostLabel string) error {
 	// Abre arquivo local
-	localFile, err := os.Open(localPath)
+	open := os.Open
+	if localRoot != nil {
+		open = localRoot.Open
+	}
+	localFile, err := open(localPath)
 	if err != nil {
 		return fmt.Errorf("erro ao abrir arquivo local: %w", err)
 	}
-	defer localFile.Close()
+	defer func() { _ = localFile.Close() }()
 
 	// Obtém informações do arquivo
 	localInfo, err := localFile.Stat()
 	if err != nil {
 		return fmt.Errorf("erro ao obter informações do arquivo: %w", err)
+	}
+	if localRoot != nil && !localInfo.Mode().IsRegular() {
+		return fmt.Errorf("upload recursivo aceita somente arquivos regulares e diretórios: %q", localPath)
 	}
 
 	// Expande ~ para o diretório home do usuário remoto
@@ -383,8 +436,8 @@ func (ft *FileTransfer) copyWithProgress(destination io.Writer, source io.Reader
 	return nil
 }
 
-// uploadDir envia um diretório recursivamente
-func (ft *FileTransfer) uploadDir(sftpClient *sftp.Client, localPath, remotePath, hostLabel string) error {
+// uploadDir resolve o destino inicial antes de percorrer a raiz do upload.
+func (ft *FileTransfer) uploadDir(sftpClient *sftp.Client, localRoot *os.Root, remotePath, hostLabel string) error {
 	// Expande ~ para o diretório home do usuário remoto
 	remotePath = expandRemotePath(sftpClient, remotePath)
 
@@ -393,68 +446,48 @@ func (ft *FileTransfer) uploadDir(sftpClient *sftp.Client, localPath, remotePath
 	remoteInfo, err := sftpClient.Stat(remotePath)
 	if err == nil && remoteInfo.IsDir() {
 		// Se destino é diretório existente, cria subdiretório com nome do local
-		destPath = filepath.Join(remotePath, filepath.Base(localPath))
+		destPath = path.Join(remotePath, filepath.Base(localRoot.Name()))
 	}
 
-	// Cria diretório remoto
-	if err := sftpClient.MkdirAll(destPath); err != nil {
-		return fmt.Errorf("erro ao criar diretório remoto '%s': %w", destPath, err)
-	}
-
-	// Lista arquivos do diretório local
-	entries, err := os.ReadDir(localPath)
-	if err != nil {
-		return fmt.Errorf("erro ao listar diretório local: %w", err)
-	}
-
-	for _, entry := range entries {
-		localEntryPath := filepath.Join(localPath, entry.Name())
-		remoteEntryPath := filepath.Join(destPath, entry.Name())
-
-		if entry.IsDir() {
-			// Para subdiretórios, passamos o caminho direto sem adicionar basename novamente
-			subFt := &FileTransfer{
-				LocalPath:     localEntryPath,
-				RemotePath:    remoteEntryPath,
-				Recursive:     true,
-				QuietProgress: ft.QuietProgress,
-			}
-			if err := subFt.uploadDirRecursive(sftpClient, localEntryPath, remoteEntryPath, hostLabel); err != nil {
-				return err
-			}
-		} else {
-			if err := ft.uploadFile(sftpClient, localEntryPath, remoteEntryPath, hostLabel); err != nil {
-				return err
-			}
-		}
-	}
-
-	return nil
+	return ft.uploadDirContents(sftpClient, localRoot, ".", destPath, hostLabel)
 }
 
-// uploadDirRecursive é uma versão interna que não adiciona basename
-func (ft *FileTransfer) uploadDirRecursive(sftpClient *sftp.Client, localPath, remotePath, hostLabel string) error {
+// uploadDirContents percorre caminhos locais relativos à raiz já aberta.
+func (ft *FileTransfer) uploadDirContents(sftpClient *sftp.Client, localRoot *os.Root, localPath, remotePath, hostLabel string) error {
 	// Cria diretório remoto
 	if err := sftpClient.MkdirAll(remotePath); err != nil {
 		return fmt.Errorf("erro ao criar diretório remoto '%s': %w", remotePath, err)
 	}
 
 	// Lista arquivos do diretório local
-	entries, err := os.ReadDir(localPath)
+	dir, err := localRoot.Open(localPath)
+	if err != nil {
+		return fmt.Errorf("erro ao abrir diretório local: %w", err)
+	}
+	names, err := dir.Readdirnames(-1)
+	_ = dir.Close()
 	if err != nil {
 		return fmt.Errorf("erro ao listar diretório local: %w", err)
 	}
+	slices.Sort(names)
 
-	for _, entry := range entries {
-		localEntryPath := filepath.Join(localPath, entry.Name())
-		remoteEntryPath := filepath.Join(remotePath, entry.Name())
+	for _, name := range names {
+		localEntryPath := filepath.Join(localPath, name)
+		remoteEntryPath := path.Join(remotePath, name)
+		entry, err := localRoot.Lstat(localEntryPath)
+		if err != nil {
+			return fmt.Errorf("erro ao verificar entrada local %q: %w", localEntryPath, err)
+		}
 
 		if entry.IsDir() {
-			if err := ft.uploadDirRecursive(sftpClient, localEntryPath, remoteEntryPath, hostLabel); err != nil {
+			if err := ft.uploadDirContents(sftpClient, localRoot, localEntryPath, remoteEntryPath, hostLabel); err != nil {
 				return err
 			}
 		} else {
-			if err := ft.uploadFile(sftpClient, localEntryPath, remoteEntryPath, hostLabel); err != nil {
+			if !entry.Mode().IsRegular() {
+				return fmt.Errorf("upload recursivo aceita somente arquivos regulares e diretórios: %q", localEntryPath)
+			}
+			if err := ft.uploadFile(sftpClient, localRoot, localEntryPath, remoteEntryPath, hostLabel); err != nil {
 				return err
 			}
 		}

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -50,6 +51,7 @@ type TunnelSession struct {
 	Routes        *TunnelRoutes // Rotas criadas antes do tunnel para alcançar o jump host (opcional)
 	client        *ssh.Client
 	listener      net.Listener
+	socksPassword string
 	activeConns   int64
 	totalConns    int64
 	bytesSent     int64
@@ -70,16 +72,39 @@ func (t *TunnelSession) localAddress() string {
 	return fmt.Sprintf("localhost:%d", t.LocalPort)
 }
 
-// open estabelece a conexão SSH e abre a porta local do proxy
-func (t *TunnelSession) open() error {
+// printProxyAccess indica onde está a configuração privada do proxy.
+func (t *TunnelSession) printProxyAccess(proxyConfigPath string) {
+	fmt.Printf("   Proxy SOCKS5: %s\n", t.localAddress())
+	fmt.Printf("   Configuração privada (curl --config): %q\n", proxyConfigPath)
+}
+
+func writeProxyConfig(stateDir, endpoint, password string) (string, error) {
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		return "", fmt.Errorf("erro ao criar diretório do tunnel: %w", err)
+	}
+	file, err := os.CreateTemp(stateDir, "socks5-*.conf")
+	if err != nil {
+		return "", fmt.Errorf("erro ao criar configuração privada do proxy: %w", err)
+	}
+	contents := "socks5-hostname = \"" + endpoint + "\"\nproxy-user = \"" + socks5Username + ":" + password + "\"\n"
+	_, writeErr := io.WriteString(file, contents)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		_ = os.Remove(file.Name())
+		return "", fmt.Errorf("erro ao gravar configuração privada do proxy: %w", err)
+	}
+	return file.Name(), nil
+}
+
+// open estabelece a conexão SSH, abre a porta local e grava a configuração do proxy.
+func (t *TunnelSession) open(stateDir string) (string, error) {
 	config, err := t.SSHConn.createSSHConfig()
 	if err != nil {
-		return fmt.Errorf("erro ao criar configuração SSH: %w", err)
+		return "", fmt.Errorf("erro ao criar configuração SSH: %w", err)
 	}
 
 	client, err := t.SSHConn.dial(config)
 	if err != nil {
-		return fmt.Errorf("erro ao conectar em %s@%s:%d: %w", t.SSHConn.User, t.SSHConn.Host, t.SSHConn.Port, err)
+		return "", fmt.Errorf("erro ao conectar em %s@%s:%d: %w", t.SSHConn.User, t.SSHConn.Host, t.SSHConn.Port, err)
 	}
 	t.SSHConn.debugLog("Conexão SSH estabelecida para o tunnel")
 
@@ -90,12 +115,21 @@ func (t *TunnelSession) open() error {
 	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", t.LocalPort))
 	if err != nil {
 		client.Close()
-		return fmt.Errorf("erro ao escutar na porta local %d: %w", t.LocalPort, err)
+		return "", fmt.Errorf("erro ao escutar na porta local %d: %w", t.LocalPort, err)
+	}
+
+	password := rand.Text()
+	proxyConfigPath, err := writeProxyConfig(stateDir, listener.Addr().String(), password)
+	if err != nil {
+		_ = listener.Close()
+		_ = client.Close()
+		return "", err
 	}
 
 	t.client = client
 	t.listener = listener
-	return nil
+	t.socksPassword = password
+	return proxyConfigPath, nil
 }
 
 // serve aceita conexões SOCKS5 até receber sinal de término ou perder a conexão SSH.
@@ -166,7 +200,7 @@ func (t *TunnelSession) handleConnection(localConn net.Conn, connNum int64) {
 	defer atomic.AddInt64(&t.activeConns, -1)
 
 	localConn.SetDeadline(time.Now().Add(tunnelHandshakeTimeout))
-	target, remoteConn, err := socks5Handshake(localConn, t.client.Dial)
+	target, remoteConn, err := socks5Handshake(localConn, t.socksPassword, t.client.Dial)
 	if err != nil {
 		if t.LogTraffic {
 			if target == "" {
@@ -251,13 +285,15 @@ func (t *TunnelSession) RunForeground(stateDir string) error {
 	t.SSHConn.printConnectionHeader()
 	fmt.Println()
 
-	if err := t.open(); err != nil {
+	proxyConfigPath, err := t.open(stateDir)
+	if err != nil {
 		return err
 	}
+	defer func() { _ = os.Remove(proxyConfigPath) }()
 
 	fmt.Println(outputSeparator)
 	fmt.Printf("🧦 Tunnel SOCKS5 aberto via %s\n", t.Name)
-	fmt.Printf("   Configure o proxy SOCKS5 no navegador: %s\n", t.localAddress())
+	t.printProxyAccess(proxyConfigPath)
 	fmt.Println(outputSeparator)
 	fmt.Println()
 	fmt.Println("Pressione Ctrl+C para encerrar...")
@@ -279,34 +315,44 @@ func (t *TunnelSession) RunForeground(stateDir string) error {
 // O resultado da abertura é informado ao processo pai pelo descritor tunnelReadyFD.
 func (t *TunnelSession) RunDaemon(stateDir string) error {
 	ready := os.NewFile(tunnelReadyFD, "tunnel-ready")
-	report := func(msg string) {
-		if ready != nil {
-			fmt.Fprintln(ready, msg)
-			ready.Close()
-			ready = nil
-		}
+	if ready == nil {
+		return fmt.Errorf("descritor de prontidão do tunnel inválido")
+	}
+	report := func(msg string) error {
+		defer func() { _ = ready.Close() }()
+		_, err := fmt.Fprintln(ready, msg)
+		return err
 	}
 
 	tunnelLog("Iniciando tunnel via %s (%s@%s:%d) na porta %d", t.Name, t.SSHConn.User, t.SSHConn.Host, t.SSHConn.Port, t.LocalPort)
 
-	if err := t.open(); err != nil {
+	proxyConfigPath, err := t.open(stateDir)
+	if err != nil {
 		tunnelLog("❌ %v", err)
-		report("ERR " + strings.ReplaceAll(err.Error(), "\n", " "))
+		_ = report("ERR " + strings.ReplaceAll(err.Error(), "\n", " "))
 		return err
 	}
+	defer func() { _ = os.Remove(proxyConfigPath) }()
 
 	pidPath := tunnelPidPath(stateDir, t.Name)
 	if err := writeTunnelPidFile(pidPath, TunnelInfo{Name: t.Name, PID: os.Getpid(), Port: t.LocalPort}); err != nil {
 		t.listener.Close()
 		t.client.Close()
 		tunnelLog("❌ %v", err)
-		report("ERR " + err.Error())
+		_ = report("ERR " + err.Error())
 		return err
 	}
 	defer os.Remove(pidPath)
 
+	// O pipe de prontidão informa somente o caminho da configuração.
+	if err := report("OK " + strconv.Quote(proxyConfigPath)); err != nil {
+		_ = t.listener.Close()
+		_ = t.client.Close()
+		err = fmt.Errorf("erro ao informar abertura do tunnel: %w", err)
+		tunnelLog("❌ %v", err)
+		return err
+	}
 	tunnelLog("✅ Tunnel aberto em %s", t.localAddress())
-	report("OK")
 
 	reason, bySignal := t.serve()
 	tunnelLog("🛑 Tunnel encerrado: %s (conexões: %d, ↑%s ↓%s)", reason,
@@ -438,21 +484,20 @@ func (t *TunnelSession) startDaemon(stateDir string, args []string) error {
 		return fmt.Errorf("tempo esgotado aguardando o tunnel abrir (veja %s)", logPath)
 	}
 
-	switch {
-	case status == "OK":
-	case strings.HasPrefix(status, "ERR "):
+	if strings.HasPrefix(status, "ERR ") {
 		return errors.New(strings.TrimPrefix(status, "ERR "))
-	default:
+	}
+	encodedPath, ok := strings.CutPrefix(status, "OK ")
+	proxyConfigPath, pathErr := strconv.Unquote(encodedPath)
+	if !ok || pathErr != nil || proxyConfigPath == "" {
 		return fmt.Errorf("o processo do tunnel encerrou inesperadamente (veja %s)", logPath)
 	}
 
-	address := t.localAddress()
 	fmt.Println()
 	fmt.Println(outputSeparator)
 	fmt.Printf("🧦 Tunnel SOCKS5 aberto em background via %s\n", name)
 	fmt.Println(outputSeparator)
-	fmt.Printf("   Configure o proxy SOCKS5 no navegador: %s\n", address)
-	fmt.Printf("   Teste via terminal: curl --socks5-hostname %s https://ifconfig.me\n", address)
+	t.printProxyAccess(proxyConfigPath)
 	fmt.Println()
 	fmt.Printf("   PID: %d | Log: %s\n", pid, logPath)
 	fmt.Printf("   Para encerrar: sc tunnel stop -j %s\n", name)

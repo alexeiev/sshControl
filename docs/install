@@ -81,7 +81,7 @@ detect_arch() {
 
 # Verifica dependências
 check_dependencies() {
-    local deps=("curl" "tar")
+    local deps=("curl" "tar" "install")
     for dep in "${deps[@]}"; do
         if ! command -v "$dep" &> /dev/null; then
             print_error "Dependência não encontrada: $dep"
@@ -149,16 +149,17 @@ install_binary() {
         fi
     fi
 
-    # Move o binário para o diretório de instalação
-    print_info "Instalando em $install_dir/$BINARY_NAME..."
+    local source="$tmp_dir/$BINARY_NAME"
+    local destination="$install_dir/$BINARY_NAME"
+    print_info "Instalando em $destination..."
 
-    # Verifica se precisa de sudo
-    if [ -w "$install_dir" ]; then
-        mv "$tmp_dir/$BINARY_NAME" "$install_dir/$BINARY_NAME"
-        chmod +x "$install_dir/$BINARY_NAME"
+    # A instalação privilegiada define proprietário e modo no arquivo de destino.
+    if [ "$EUID" -eq 0 ]; then
+        install -o 0 -g 0 -m 0755 -- "$source" "$destination"
+    elif [ -w "$install_dir" ]; then
+        install -m 0755 -- "$source" "$destination"
     else
-        sudo mv "$tmp_dir/$BINARY_NAME" "$install_dir/$BINARY_NAME"
-        sudo chmod +x "$install_dir/$BINARY_NAME"
+        sudo install -o 0 -g 0 -m 0755 -- "$source" "$destination"
     fi
 
     # Remove atributo de quarentena no macOS

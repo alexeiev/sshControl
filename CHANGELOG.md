@@ -7,6 +7,18 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-27
+
+### Fixed
+
+- Restringe os downloads recursivos com `sc cp down -r` ao diretório escolhido, validando os nomes recebidos do servidor SFTP e bloqueando gravações fora do destino por links simbólicos.
+- Mantém a senha fornecida com `-a` ou `-P` restrita ao servidor de destino. O jump host autentica com suas próprias chaves ou solicita uma senha separada quando o modo permite.
+- Restringe as leituras de `sc cp up -r` à árvore local selecionada e recusa links simbólicos encontrados durante a travessia.
+- Exige autenticação no proxy SOCKS5 de `sc tunnel`. As credenciais de cada sessão ficam no arquivo privado indicado ao iniciar o túnel, compatível com `curl --config`.
+- Faz `sc port-forward` escutar em loopback por padrão. Use `--bind` para publicar o encaminhamento em outro endereço local.
+- Preserva as opções e os comentários das entradas em `authorized_keys` ao instalar automaticamente chaves ausentes.
+- Define o proprietário como `root` e o modo como `0755` ao instalar o binário com privilégios administrativos, inclusive pelo instalador do site.
+
 ## [1.2.1] - 2026-11-04
 
 ### Fixed
@@ -374,7 +386,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Correção do bug que pedia senha múltiplas vezes para usuários sem chave SSH
 - Correção no tratamento de Jump Hosts com múltiplas máquinas e usuários diferentes
 
-[Unreleased]: https://github.com/alexeiev/sshControl/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/alexeiev/sshControl/compare/v1.2.2...HEAD
+[1.2.2]: https://github.com/alexeiev/sshControl/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/alexeiev/sshControl/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/alexeiev/sshControl/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/alexeiev/sshControl/compare/v1.0.0...v1.1.0

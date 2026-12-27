@@ -295,8 +295,9 @@ Tue Sep 22 14:02:12 UTC 2026
                     <h4><code>sc tunnel</code>, proxy SOCKS5 <span class="new">v1.0</span></h4>
                     <p>
                         Abre uma conexão com o jump host e cria um proxy SOCKS5 em
-                        <code>localhost:4000</code>. Aponte o navegador para ele e acesse painéis e APIs da
-                        rede interna. Os nomes de domínio são resolvidos no jump host.
+                        <code>localhost:4000</code>. Configure um cliente SOCKS5 com o usuário
+                        <code>sc</code> e a senha no arquivo privado indicado na abertura. Os nomes de domínio
+                        são resolvidos no jump host.
                     </p>
                     <p>
                         Roda em background por padrão. Use <code>-v</code> para acompanhar o tráfego em
@@ -310,7 +311,7 @@ Tue Sep 22 14:02:12 UTC 2026
                                 <span class="node"></span>
                                 <span class="where">Sua máquina</span>
                                 <span class="what">127.0.0.1:4000</span>
-                                <span class="how">Navegador com proxy SOCKS5</span>
+                                <span class="how">Cliente SOCKS5 com usuário e senha</span>
                             </li>
                             <li>
                                 <span class="node"></span>
@@ -344,8 +345,9 @@ Tue Sep 22 14:02:12 UTC 2026
                 <div class="item">
                     <h4>Port forward</h4>
                     <p>
-                        Traz uma porta remota para a sua máquina, como o <code>ssh -L</code>. Cada conexão
-                        aparece no log com origem e bytes transferidos. O Ctrl+C mostra as estatísticas da sessão.
+                        Traz uma porta remota para a sua máquina, como o <code>ssh -L</code>.
+                        Escuta em <code>127.0.0.1</code> por padrão. Use <code>--bind &lt;IP&gt;</code>
+                        para escolher outro endereço local. O Ctrl+C mostra as estatísticas da sessão.
                     </p>
 <pre class="snip"><span class="p">$ </span>sc port-forward db-server 3307:3306
 <span class="p">$ </span>sc port-forward -j 1 db-prod 5433:5432</pre>

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -37,6 +39,22 @@ func TestCLIHelperProcess(t *testing.T) {
 }
 
 func TestSubcommandUserSelectionReachesSSH(t *testing.T) {
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jumpKey, err := ssh.NewPublicKey(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateKey, err := ssh.MarshalPrivateKey(private, "teste do salto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jumpKeyPath := filepath.Join(t.TempDir(), "jump_key")
+	if err := os.WriteFile(jumpKeyPath, pem.EncodeToMemory(privateKey), 0600); err != nil {
+		t.Fatal(err)
+	}
 	for _, flow := range []string{"cp up", "cp down", "port-forward", "tunnel"} {
 		for _, selection := range []struct {
 			name, want               string
@@ -54,7 +72,11 @@ func TestSubcommandUserSelectionReachesSSH(t *testing.T) {
 				continue
 			}
 			t.Run(flow+"/"+selection.name, func(t *testing.T) {
-				address, attempts := startCLIAuthRecorder(t, selection.viaJump)
+				var authorizedJumpKey ssh.PublicKey
+				if selection.viaJump && flow != "tunnel" {
+					authorizedJumpKey = jumpKey
+				}
+				address, attempts := startCLIAuthRecorder(t, authorizedJumpKey)
 				host, portText, err := net.SplitHostPort(address)
 				if err != nil {
 					t.Fatal(err)
@@ -69,6 +91,9 @@ func TestSubcommandUserSelectionReachesSSH(t *testing.T) {
 					User:        []config.User{{Name: "selected-user"}, {Name: "default-user"}, {Name: "explicit-user"}},
 					JumpHosts:   []config.JumpHost{{Name: "unused", Host: "127.0.0.1", Port: 1, User: "unused"}, {Name: "jump", Host: host, Port: port, User: "jump-user"}},
 				}, Hosts: []config.Host{{Name: "configured-server", Host: host, Port: port}}}
+				if authorizedJumpKey != nil {
+					cfg.Config.User = append(cfg.Config.User, config.User{Name: "jump-user", SSHKeys: []string{jumpKeyPath}})
+				}
 				configFile := filepath.Join(home, "config.yaml")
 				if err := cfg.SaveConfig(configFile); err != nil {
 					t.Fatal(err)
@@ -135,7 +160,7 @@ type cliAuthAttempt struct {
 	viaJump        bool
 }
 
-func startCLIAuthRecorder(t *testing.T, allowJump bool) (string, <-chan cliAuthAttempt) {
+func startCLIAuthRecorder(t *testing.T, authorizedJumpKey ssh.PublicKey) (string, <-chan cliAuthAttempt) {
 	t.Helper()
 	attempts := make(chan cliAuthAttempt, 8)
 	var jumpAccepted atomic.Bool
@@ -147,14 +172,20 @@ func startCLIAuthRecorder(t *testing.T, allowJump bool) (string, <-chan cliAuthA
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &ssh.ServerConfig{PasswordCallback: func(c ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
-		if allowJump && c.User() == "jump-user" && string(password) == "test-password" {
-			jumpAccepted.Store(true)
+	cfg := &ssh.ServerConfig{
+		PasswordCallback: func(c ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+			attempts <- cliAuthAttempt{c.User(), string(password), jumpAccepted.Load()}
+			return nil, fmt.Errorf("autenticação recusada intencionalmente pelo teste")
+		},
+	}
+	if authorizedJumpKey != nil {
+		cfg.PublicKeyCallback = func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			if c.User() != "jump-user" || !bytes.Equal(key.Marshal(), authorizedJumpKey.Marshal()) {
+				return nil, fmt.Errorf("chave do salto incorreta")
+			}
 			return nil, nil
 		}
-		attempts <- cliAuthAttempt{c.User(), string(password), jumpAccepted.Load()}
-		return nil, fmt.Errorf("autenticação recusada intencionalmente pelo teste")
-	}}
+	}
 	cfg.AddHostKey(signer)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -175,6 +206,7 @@ func startCLIAuthRecorder(t *testing.T, allowJump bool) (string, <-chan cliAuthA
 					return
 				}
 				defer func() { _ = client.Close() }()
+				jumpAccepted.Store(true)
 				go ssh.DiscardRequests(requests)
 				for request := range channels {
 					var destination struct {
