@@ -38,6 +38,23 @@ func executeCLIForFlags(t *testing.T, args []string, check func(*cobra.Command, 
 			visit(child)
 		}
 		reset := func(f *pflag.Flag) {
+			if value, ok := f.Value.(pflag.SliceValue); ok {
+				items, changed := slices.Clone(value.GetSlice()), f.Changed
+				t.Cleanup(func() {
+					if err := value.Replace(items); err != nil {
+						t.Error(err)
+					}
+					f.Changed = changed
+				})
+				if f.DefValue != "[]" {
+					t.Fatalf("default de lista não suportado pelo helper de flags: %s=%s", f.Name, f.DefValue)
+				}
+				if err := value.Replace(nil); err != nil {
+					t.Fatal(err)
+				}
+				f.Changed = false
+				return
+			}
 			value, changed := f.Value.String(), f.Changed
 			t.Cleanup(func() {
 				if err := f.Value.Set(value); err != nil {

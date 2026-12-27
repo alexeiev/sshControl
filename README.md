@@ -97,6 +97,22 @@ O `~/.ssh/known_hosts` e os logs e o estado dos túneis em `~/.sshControl/tunnel
 
 Para verificar uma definição YAML de action offline, use `sc action validate <arquivo>`. Os campos aceitos estão no [JSON Schema da action v1](internal/actions/action-v1.schema.json).
 
+### Actions no terminal
+
+Salve a definição em `mcp/<id>.yaml` e o vínculo em `mcp_roles/<target>.yaml` dentro do perfil. O `target` é o nome lógico declarado na action. O vínculo seleciona um alias com `host` ou hosts por interseção de `tags`, com `jump_host` e `values` opcionais.
+
+```bash
+sc action list
+sc action run linux.health --dry-run
+sc action enable linux.health
+sc action run linux.health --json
+sc action disable linux.health
+```
+
+A aprovação é interativa e vale para a revisão, os alvos e o vínculo exibidos. O modo SSH de actions usa chaves privadas configuradas e exige a identidade do destino e do bastion em `known_hosts`. Caminhos relativos de chaves nas actions são resolvidos a partir do diretório do perfil. A execução da CLI tem aprovação própria e funciona quando `config.mcp.enabled` está desligado.
+
+Use `sc action validate <arquivo> --sample <saida> --param nome=valor` para conferir a interpretação de uma saída offline. O comando `run` aceita os mesmos parâmetros declarados e usa código de saída `1` quando há resultado parcial ou falha. `--json` preserva o estado e o código remoto por host.
+
 ### Exemplo de Configuração
 
 ```yaml

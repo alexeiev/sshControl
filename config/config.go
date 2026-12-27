@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/alexeiev/sshControl/internal/profilefile"
 	"gopkg.in/yaml.v3"
 )
 
@@ -293,15 +294,15 @@ func (c *ConfigFile) SaveConfig(filename string) error {
 	if _, _, err := readCurrentConfig(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return withConfigLock(path, func() error {
+	return profilefile.WithLock(path, func() error {
 		doc, _, err := readCurrentConfig(path)
 		if errors.Is(err, os.ErrNotExist) {
-			return writeConfigAtomically(path, data, 0600)
+			return profilefile.WriteAtomic(path, data, 0600)
 		}
 		if err != nil {
 			return err
 		}
-		return writeConfigAtomically(path, data, doc.mode)
+		return profilefile.WriteAtomic(path, data, doc.mode)
 	})
 }
 
@@ -318,7 +319,7 @@ func SaveDiscoveredHosts(filename string, hosts []Host) ([]Host, error) {
 		return nil, err
 	}
 	var added []Host
-	err = withConfigLock(path, func() error {
+	err = profilefile.WithLock(path, func() error {
 		doc, cfg, err := readCurrentConfig(path)
 		if err != nil || !cfg.Config.AutoCreate {
 			return err
@@ -348,7 +349,7 @@ func SaveDiscoveredHosts(filename string, hosts []Host) ([]Host, error) {
 		if err != nil {
 			return err
 		}
-		return writeConfigAtomically(path, data, doc.mode)
+		return profilefile.WriteAtomic(path, data, doc.mode)
 	})
 	if err != nil {
 		return nil, err

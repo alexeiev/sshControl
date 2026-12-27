@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,6 +72,11 @@ hosts:
 
 // InitializeConfigDir prepara o perfil e retorna o caminho de config.yaml.
 func InitializeConfigDir() (string, error) {
+	return PrepareConfigDir(os.Stdout)
+}
+
+// PrepareConfigDir encaminha a apresentação da preparação ao chamador.
+func PrepareConfigDir(messages io.Writer) (string, error) {
 	configFile, err := GetConfigPath()
 	if err != nil {
 		return "", err
@@ -85,10 +91,10 @@ func InitializeConfigDir() (string, error) {
 		return "", fmt.Errorf("erro ao preparar %s: %w", configFile, err)
 	}
 	if created {
-		fmt.Printf("✓ Arquivo de configuração de exemplo criado: %s\n", configFile)
+		fmt.Fprintf(messages, "✓ Arquivo de configuração de exemplo criado: %s\n", configFile)
 	}
 	if backup != "" {
-		fmt.Printf("✓ Configuração migrada para a versão %d. Backup: %s\n", CurrentSchemaVersion, backup)
+		fmt.Fprintf(messages, "✓ Configuração migrada para a versão %d. Backup: %s\n", CurrentSchemaVersion, backup)
 	}
 	for _, name := range []string{MCPDirName, MCPRolesDirName} {
 		path := filepath.Join(configDir, name)

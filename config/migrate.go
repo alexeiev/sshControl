@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 
+	"github.com/alexeiev/sshControl/internal/profilefile"
 	"gopkg.in/yaml.v3"
 )
 
@@ -150,10 +151,10 @@ func prepareConfigFile(filename string, allowCreate bool) (bool, string, error) 
 
 	var created bool
 	var backup string
-	err = withConfigLock(path, func() error {
+	err = profilefile.WithLock(path, func() error {
 		doc, err := readConfigDocument(path)
 		if allowCreate && errors.Is(err, os.ErrNotExist) {
-			if err := writeConfigAtomically(path, []byte(defaultConfigTemplate), 0600); err != nil {
+			if err := profilefile.WriteAtomic(path, []byte(defaultConfigTemplate), 0600); err != nil {
 				return err
 			}
 			created = true
@@ -180,7 +181,7 @@ func prepareConfigFile(filename string, allowCreate bool) (bool, string, error) 
 		if err != nil {
 			return err
 		}
-		return writeConfigAtomically(path, data, doc.mode)
+		return profilefile.WriteAtomic(path, data, doc.mode)
 	})
 	return created, backup, err
 }

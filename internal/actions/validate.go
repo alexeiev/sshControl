@@ -34,44 +34,89 @@ var schemaV1 = sync.OnceValues(func() (*jsonschema.Schema, error) {
 
 // Validate verifica a definição portátil da action e devolve seu ID.
 func Validate(reader io.Reader) (string, error) {
+	definition, err := ReadDefinition(reader)
+	if err != nil {
+		return "", err
+	}
+	return definition.ID, nil
+}
+
+// ReadDefinition valida o YAML e devolve a definição tipada.
+func ReadDefinition(reader io.Reader) (Definition, error) {
+	root, err := readYAMLMapping(reader)
+	definition := Definition{ID: declaredActionID(root)}
+	if err != nil {
+		return definition, err
+	}
+	var values map[string]any
+	if err := root.Decode(&values); err != nil {
+		return definition, fmt.Errorf("YAML inválido: %w", err)
+	}
+	schema, err := schemaV1()
+	if err != nil {
+		return definition, fmt.Errorf("erro ao carregar o esquema interno da action: %w", err)
+	}
+	if err := schema.Validate(values); err != nil {
+		return definition, fmt.Errorf("estrutura da action inválida: %w", err)
+	}
+	if err := root.Decode(&definition); err != nil {
+		return definition, fmt.Errorf("YAML inválido: %w", err)
+	}
+	if err := definition.validateReferences(); err != nil {
+		return definition, err
+	}
+	if definition.Output.Format == "" {
+		definition.Output.Format = "text"
+	}
+	return definition, nil
+}
+
+// Um ID explícito continua identificando a definição para detectar conflitos
+// quando outro campo torna o arquivo inválido.
+func declaredActionID(root *yaml.Node) string {
+	if root == nil {
+		return ""
+	}
+	var id *yaml.Node
+	for i := 0; i < len(root.Content); i += 2 {
+		key := root.Content[i]
+		if key.Kind == yaml.ScalarNode && key.ShortTag() == "!!str" && key.Value == "id" {
+			if id != nil {
+				return ""
+			}
+			id = root.Content[i+1]
+		}
+	}
+	if id != nil && id.Kind == yaml.ScalarNode && id.ShortTag() == "!!str" {
+		return id.Value
+	}
+	return ""
+}
+
+func readYAMLMapping(reader io.Reader) (*yaml.Node, error) {
 	decoder := yaml.NewDecoder(reader)
 	var document yaml.Node
 	if err := decoder.Decode(&document); err != nil {
 		if errors.Is(err, io.EOF) {
-			return "", errors.New("arquivo YAML vazio")
+			return nil, errors.New("arquivo YAML vazio")
 		}
-		return "", fmt.Errorf("YAML inválido: %w", err)
+		return nil, fmt.Errorf("YAML inválido: %w", err)
+	}
+	root := document.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("linha %d: o documento deve ser um mapa YAML", root.Line)
 	}
 	var extra yaml.Node
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		if err != nil {
-			return "", fmt.Errorf("YAML inválido: %w", err)
+			return root, fmt.Errorf("YAML inválido: %w", err)
 		}
-		return "", fmt.Errorf("linha %d: o arquivo deve conter um único documento YAML", extra.Line)
-	}
-	root := document.Content[0]
-	if root.Kind != yaml.MappingNode {
-		return "", fmt.Errorf("linha %d: a action deve ser um mapa YAML", root.Line)
+		return root, fmt.Errorf("linha %d: o arquivo deve conter um único documento YAML", extra.Line)
 	}
 	if err := validateYAML(root); err != nil {
-		return "", err
+		return root, err
 	}
-	var action map[string]any
-	if err := root.Decode(&action); err != nil {
-		return "", fmt.Errorf("YAML inválido: %w", err)
-	}
-
-	schema, err := schemaV1()
-	if err != nil {
-		return "", fmt.Errorf("erro ao carregar o esquema interno da action: %w", err)
-	}
-	if err := schema.Validate(action); err != nil {
-		return "", fmt.Errorf("estrutura da action inválida: %w", err)
-	}
-	if err := validateReferences(action); err != nil {
-		return "", err
-	}
-	return action["id"].(string), nil
+	return root, nil
 }
 
 func validateYAML(node *yaml.Node) error {
@@ -105,47 +150,37 @@ func validateYAML(node *yaml.Node) error {
 	return nil
 }
 
-// As verificações semânticas usam os tipos garantidos pelo esquema estrutural.
-func validateReferences(action map[string]any) error {
-	parameters, _ := action["parameters"].(map[string]any)
-	for _, name := range slices.Sorted(maps.Keys(parameters)) {
-		parameter := parameters[name].(map[string]any)
-		min, max := parameter["min"].(int), parameter["max"].(int)
-		if min > max {
+func (d Definition) validateReferences() error {
+	for _, name := range slices.Sorted(maps.Keys(d.Parameters)) {
+		parameter := d.Parameters[name]
+		if parameter.Min > parameter.Max {
 			return fmt.Errorf("parameters.%s: min deve ser menor ou igual a max", name)
 		}
-		if value, ok := parameter["default"].(int); ok && (value < min || value > max) {
+		if value := parameter.Default; value != nil && (*value < parameter.Min || *value > parameter.Max) {
 			return fmt.Errorf("parameters.%s.default: valor deve estar entre min e max", name)
 		}
 	}
-	for i, token := range action["command"].([]any) {
-		arg, _ := token.(map[string]any)
-		name, ok := arg["parameter"].(string)
-		if !ok {
+	for i, arg := range d.Command {
+		if arg.Parameter == "" {
 			continue
 		}
-		parameter, ok := parameters[name].(map[string]any)
+		parameter, ok := d.Parameters[arg.Parameter]
 		if !ok {
-			return fmt.Errorf("command[%d].parameter: parâmetro %q não foi declarado", i, name)
+			return fmt.Errorf("command[%d].parameter: parâmetro %q não foi declarado", i, arg.Parameter)
 		}
-		if arg["flag"] == nil && parameter["min"].(int) < 0 {
-			return fmt.Errorf("command[%d].parameter: parâmetro posicional %q exige min não negativo", i, name)
+		if arg.Flag == "" && parameter.Min < 0 {
+			return fmt.Errorf("command[%d].parameter: parâmetro posicional %q exige min não negativo", i, arg.Parameter)
 		}
 	}
-	output, _ := action["output"].(map[string]any)
-	highlight, ok := output["highlight"].(map[string]any)
-	if !ok {
+	highlight := d.Output.Highlight
+	if highlight == nil {
 		return nil
 	}
-	fields := output["fields"].(map[string]any)
-	name := highlight["field"].(string)
-	field, ok := fields[name].(map[string]any)
-	if !ok || field["type"] != "percent" {
-		return fmt.Errorf("output.highlight.field: campo %q deve ser declarado com type: percent", name)
+	if d.Output.Fields[highlight.Field].Type != "percent" {
+		return fmt.Errorf("output.highlight.field: campo %q deve ser declarado com type: percent", highlight.Field)
 	}
-	parameter := highlight["parameter"].(string)
-	if parameters[parameter] == nil {
-		return fmt.Errorf("output.highlight.parameter: parâmetro %q não foi declarado", parameter)
+	if _, ok := d.Parameters[highlight.Parameter]; !ok {
+		return fmt.Errorf("output.highlight.parameter: parâmetro %q não foi declarado", highlight.Parameter)
 	}
 	return nil
 }
