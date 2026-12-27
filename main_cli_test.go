@@ -38,6 +38,67 @@ func TestCLIHelperProcess(t *testing.T) {
 	os.Exit(0)
 }
 
+func TestActionValidateWorksWithoutConfig(t *testing.T) {
+	dir := t.TempDir()
+	profile := filepath.Join(dir, "perfil-ainda-ausente")
+	file := filepath.Join(dir, "linux.health.yaml")
+	const action = `schema_version: 1
+id: linux.health
+description: Mostra a carga média dos hosts Linux.
+target: linux-fleet
+command: ["uptime"]
+`
+	if err := os.WriteFile(file, []byte(action), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name string
+		args []string
+		want string
+		fail bool
+	}{
+		{"action válida", []string{file}, "Action válida: linux.health", false},
+		{"flag de SSH", []string{"--ignore-host-key", file}, "--ignore-host-key não é aceito", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			args := append([]string{"-test.run=^TestCLIHelperProcess$", "--", "action", "validate"}, test.args...)
+			process := exec.CommandContext(t.Context(), os.Args[0], args...)
+			process.Env = append(os.Environ(), "SSHCONTROL_TEST_CLI_PROCESS=1", "SCCONFIG="+profile)
+			output, err := process.CombinedOutput()
+			if (err != nil) != test.fail || !strings.Contains(string(output), test.want) {
+				t.Fatalf("sc action validate: %v\n%s", err, output)
+			}
+		})
+	}
+	if _, err := os.Stat(profile); !os.IsNotExist(err) {
+		t.Fatalf("o perfil ausente não deveria ser criado; Stat: %v", err)
+	}
+}
+
+func TestCLIListsMigratedProfile(t *testing.T) {
+	profile := t.TempDir()
+	configFile := filepath.Join(profile, config.ConfigFileName)
+	const legacy = "config: {default_user: deploy, users: [{name: deploy}]}\nhosts: [{name: web-live, host: web.example.org, port: 22}]\n"
+	if err := os.WriteFile(configFile, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	process := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCLIHelperProcess$", "--", "-s")
+	process.Env = append(os.Environ(), "SSHCONTROL_TEST_CLI_PROCESS=1", "SCCONFIG="+profile, "HTTPS_PROXY=http://127.0.0.1:1", "NO_PROXY=")
+	output, err := process.CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "web-live") || !strings.Contains(string(output), "config.yaml.v0.bak") {
+		t.Fatalf("sc -s não migrou e listou o perfil: %v\n%s", err, output)
+	}
+	backup, err := os.ReadFile(configFile + ".v0.bak")
+	if err != nil || string(backup) != legacy {
+		t.Fatalf("backup do perfil = %q, %v", backup, err)
+	}
+	for _, name := range []string{config.MCPDirName, config.MCPRolesDirName} {
+		if info, err := os.Stat(filepath.Join(profile, name)); err != nil || !info.IsDir() {
+			t.Fatalf("diretório %q ausente: %v", name, err)
+		}
+	}
+}
+
 func TestSubcommandUserSelectionReachesSSH(t *testing.T) {
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -128,7 +189,7 @@ func TestSubcommandUserSelectionReachesSSH(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
 				process := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestCLIHelperProcess$", "--"}, args...)...)
-				process.Env = append(os.Environ(), "SSHCONTROL_TEST_CLI_PROCESS=1", "SCCONFIG="+configFile, "HOME="+home, "SSH_AUTH_SOCK=", "SCPW=test-password", "GORACE=atexit_sleep_ms=0")
+				process.Env = append(os.Environ(), "SSHCONTROL_TEST_CLI_PROCESS=1", "SCCONFIG="+filepath.Dir(configFile), "HOME="+home, "SSH_AUTH_SOCK=", "SCPW=test-password", "GORACE=atexit_sleep_ms=0")
 				output, err := process.CombinedOutput()
 				if ctx.Err() != nil {
 					t.Fatalf("CLI não encerrou: %s", output)

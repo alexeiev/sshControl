@@ -1,281 +1,283 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"strconv"
 
+	"github.com/alexeiev/sshControl/internal/profilefile"
 	"gopkg.in/yaml.v3"
 )
 
-// MigrateConfig verifica se o config.yaml do usuário possui todas as chaves do template.
-// Chaves faltantes são adicionadas com os valores padrão do template, sem remover dados existentes.
-func MigrateConfig(configPath string) error {
-	// Lê o arquivo do usuário
-	userData, err := os.ReadFile(configPath)
+// CurrentSchemaVersion é a versão do config.yaml aceita por este binário.
+const CurrentSchemaVersion = len(configMigrations)
+
+// Cada posição corresponde à versão de origem da migração.
+var configMigrations = [...]func(*yaml.Node) error{migrateV0ToV1}
+
+type configDocument struct {
+	node    yaml.Node
+	version int
+	data    []byte
+	mode    os.FileMode
+}
+
+func readConfigDocument(path string) (*configDocument, error) {
+	info, err := os.Stat(path)
 	if err != nil {
-		return fmt.Errorf("erro ao ler config para migração: %w", err)
+		return nil, err
 	}
-
-	// Parse do config do usuário como yaml.Node (preserva comentários e ordem)
-	var userDoc yaml.Node
-	if err := yaml.Unmarshal(userData, &userDoc); err != nil {
-		return fmt.Errorf("erro ao parsear config do usuário: %w", err)
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%q deve ser um arquivo de configuração regular", path)
 	}
-
-	// Parse do template como yaml.Node
-	var templateDoc yaml.Node
-	if err := yaml.Unmarshal([]byte(defaultConfigTemplate), &templateDoc); err != nil {
-		return fmt.Errorf("erro ao parsear template: %w", err)
-	}
-
-	// O documento YAML raiz tem Kind=DocumentNode e o conteúdo está em Content[0]
-	if userDoc.Kind != yaml.DocumentNode || len(userDoc.Content) == 0 {
-		return fmt.Errorf("config do usuário tem formato inesperado")
-	}
-	if templateDoc.Kind != yaml.DocumentNode || len(templateDoc.Content) == 0 {
-		return fmt.Errorf("template tem formato inesperado")
-	}
-
-	userRoot := userDoc.Content[0]
-	templateRoot := templateDoc.Content[0]
-
-	// Faz o merge recursivo
-	changed := mergeNodes(userRoot, templateRoot)
-
-	if !changed {
-		return nil
-	}
-
-	// Serializa de volta para YAML
-	out, err := yaml.Marshal(&userDoc)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("erro ao serializar config migrado: %w", err)
+		return nil, err
+	}
+	doc, err := parseConfigDocument(data)
+	if err != nil {
+		return nil, err
+	}
+	doc.mode = info.Mode()
+	return doc, nil
+}
+
+func parseConfigDocument(data []byte) (*configDocument, error) {
+	doc := &configDocument{data: data}
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	if err := decoder.Decode(&doc.node); err != nil {
+		return nil, fmt.Errorf("erro ao ler YAML: %w", err)
+	}
+	var extra yaml.Node
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return nil, fmt.Errorf("erro ao ler YAML: %w", err)
+		}
+		return nil, errors.New("config.yaml deve conter um único documento YAML")
+	}
+	if len(doc.node.Content) != 1 || doc.root().Kind != yaml.MappingNode {
+		return nil, errors.New("config.yaml deve conter um mapa YAML na raiz")
 	}
 
-	// Adiciona marcadores YAML
-	content := "---\n" + string(out) + "...\n"
+	// Decodifica inclusive as extensões desconhecidas para detectar chaves
+	// duplicadas e resolver aliases e valores herdados antes de verificar a versão.
+	var values map[string]any
+	if err := doc.root().Decode(&values); err != nil {
+		return nil, fmt.Errorf("config.yaml inválido: %w", err)
+	}
+	if value, exists := values["schema_version"]; exists {
+		version, ok := value.(int)
+		if !ok || version < 1 {
+			return nil, errors.New("schema_version deve ser um inteiro positivo")
+		}
+		if version > CurrentSchemaVersion {
+			return nil, fmt.Errorf("schema_version %d é maior que a versão suportada (%d). Atualize o sc para usar este perfil", version, CurrentSchemaVersion)
+		}
+		doc.version = version
+	}
+	settings := configField(doc.root(), "config")
+	if mcp := dereference(configField(settings, "mcp")); mcp != nil {
+		if mcp.Kind != yaml.MappingNode {
+			return nil, errors.New("config.mcp deve ser um mapa YAML")
+		}
+		if enabled := dereference(configField(mcp, "enabled")); enabled != nil && enabled.ShortTag() != "!!bool" {
+			return nil, errors.New("config.mcp.enabled deve ser um booleano")
+		}
+	}
+	return doc, nil
+}
 
-	if err := os.WriteFile(configPath, []byte(content), 0644); err != nil {
-		return fmt.Errorf("erro ao salvar config migrado: %w", err)
+func (doc *configDocument) root() *yaml.Node {
+	return doc.node.Content[0]
+}
+
+func (doc *configDocument) decode() (*ConfigFile, error) {
+	var cfg ConfigFile
+	if err := doc.root().Decode(&cfg); err != nil {
+		return nil, fmt.Errorf("config.yaml inválido: %w", err)
+	}
+	cfg.applyDefaults()
+	return &cfg, nil
+}
+
+func readCurrentConfig(path string) (*configDocument, *ConfigFile, error) {
+	doc, err := readConfigDocument(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if doc.version != CurrentSchemaVersion {
+		return nil, nil, errors.New("migração do config.yaml é necessária antes de gravá-lo")
+	}
+	cfg, err := doc.decode()
+	return doc, cfg, err
+}
+
+func marshalConfig(value any) ([]byte, error) {
+	data, err := yaml.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao serializar configuração: %w", err)
+	}
+	data = []byte("---\n" + string(data) + "...\n")
+	doc, err := parseConfigDocument(data)
+	if err != nil {
+		return nil, err
+	}
+	_, err = doc.decode()
+	return data, err
+}
+
+// MigrateConfig atualiza um config.yaml existente para a versão atual.
+func MigrateConfig(filename string) error {
+	_, _, err := prepareConfigFile(filename, false)
+	return err
+}
+
+func prepareConfigFile(filename string, allowCreate bool) (bool, string, error) {
+	path, err := configTarget(filename)
+	if err != nil {
+		return false, "", err
+	}
+	doc, err := readConfigDocument(path)
+	if err == nil && doc.version == CurrentSchemaVersion {
+		_, err := doc.decode()
+		return false, "", err
+	}
+	if err != nil && (!allowCreate || !errors.Is(err, os.ErrNotExist)) {
+		return false, "", err
 	}
 
-	fmt.Println("✓ Configuração atualizada com novas opções disponíveis.")
+	var created bool
+	var backup string
+	err = profilefile.WithLock(path, func() error {
+		doc, err := readConfigDocument(path)
+		if allowCreate && errors.Is(err, os.ErrNotExist) {
+			if err := profilefile.WriteAtomic(path, []byte(defaultConfigTemplate), 0600); err != nil {
+				return err
+			}
+			created = true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if doc.version == CurrentSchemaVersion {
+			_, err := doc.decode()
+			return err
+		}
+		for version := doc.version; version < CurrentSchemaVersion; version++ {
+			if err := configMigrations[version](doc.root()); err != nil {
+				return err
+			}
+			setConfigField(doc.root(), "schema_version", scalar("!!int", strconv.Itoa(version+1)))
+		}
+		data, err := marshalConfig(&doc.node)
+		if err != nil {
+			return err
+		}
+		backup, err = backupConfig(path, doc.version, doc.data, doc.mode)
+		if err != nil {
+			return err
+		}
+		return profilefile.WriteAtomic(path, data, doc.mode)
+	})
+	return created, backup, err
+}
+
+func migrateV0ToV1(root *yaml.Node) error {
+	settings, err := editConfigContainer(root, "config", yaml.MappingNode)
+	if err != nil {
+		return err
+	}
+	mcp, err := editConfigContainer(settings, "mcp", yaml.MappingNode)
+	if err != nil {
+		return err
+	}
+	if configField(mcp, "enabled") == nil {
+		setConfigField(mcp, "enabled", scalar("!!bool", "false"))
+	}
+	if configField(settings, "proxy_port") == nil {
+		setConfigField(settings, "proxy_port", scalar("!!int", "9999"))
+	}
+
+	var template yaml.Node
+	if err := yaml.Unmarshal([]byte(defaultConfigTemplate), &template); err != nil {
+		return err
+	}
+	templateRoot := template.Content[0]
+	templateSettings := configField(templateRoot, "config")
+	for _, key := range []string{"users", "jump_hosts"} {
+		repairLegacyItems(settings, key, configField(templateSettings, key))
+	}
+	repairLegacyItems(root, "hosts", configField(templateRoot, "hosts"))
 	return nil
 }
 
-// mergeNodes faz merge recursivo de nós YAML.
-// Adiciona ao dst (usuário) chaves que existem em src (template) mas não em dst.
-// Nunca sobrescreve valores existentes do usuário.
-// Retorna true se houve alguma adição.
-func mergeNodes(dst, src *yaml.Node) bool {
-	// Só faz merge de mappings
-	if dst.Kind != yaml.MappingNode || src.Kind != yaml.MappingNode {
-		return false
+// repairLegacyItems reaplica os reparos antigos apenas nos registros presentes.
+func repairLegacyItems(parent *yaml.Node, key string, template *yaml.Node) {
+	value := dereference(configField(parent, key))
+	if value == nil || value.Kind != yaml.SequenceNode {
+		return
 	}
-
-	changed := false
-
-	// Percorre pares key/value do template (src)
-	for i := 0; i < len(src.Content)-1; i += 2 {
-		srcKey := src.Content[i]
-		srcVal := src.Content[i+1]
-
-		// Procura a chave no config do usuário (dst)
-		dstIdx := findKeyIndex(dst, srcKey.Value)
-
-		if dstIdx == -1 {
-			// Chave não existe no config do usuário - adiciona
-			keyCopy := copyNode(srcKey)
-			valCopy := copyNode(srcVal)
-			dst.Content = append(dst.Content, keyCopy, valCopy)
-			changed = true
-		} else {
-			dstVal := dst.Content[dstIdx+1]
-			if dstVal.Kind == yaml.MappingNode && srcVal.Kind == yaml.MappingNode {
-				// Ambos são mappings - faz merge recursivo
-				if mergeNodes(dstVal, srcVal) {
-					changed = true
-				}
-			} else if dstVal.Kind == yaml.SequenceNode && srcVal.Kind == yaml.SequenceNode {
-				// Ambos são listas - verifica campos faltantes nos itens existentes
-				if mergeSequenceItems(dstVal, srcVal) {
-					changed = true
-				}
-			}
-		}
+	items, err := editConfigContainer(parent, key, yaml.SequenceNode)
+	if err != nil {
+		return // A leitura tipada indica inconsistências no documento candidato.
 	}
-
-	return changed
-}
-
-// mergeSequenceItems verifica itens de uma lista do usuário contra o "esquema" do template.
-// Para cada item (mapping) da lista do usuário, adiciona campos que existem no template mas faltam no item.
-// Campos adicionados recebem valores default (ex: tags: [], local_port_socks: 4000).
-// Também corrige campos não-texto gravados como "" por versões anteriores da migração.
-func mergeSequenceItems(dst, src *yaml.Node) bool {
-	// Precisa ter pelo menos um item no template para extrair o esquema
-	if len(src.Content) == 0 {
-		return false
-	}
-
-	// Usa o primeiro item do template como referência de esquema
-	templateItem := src.Content[0]
-	if templateItem.Kind != yaml.MappingNode {
-		return false
-	}
-
-	changed := false
-
-	// Para cada item na lista do usuário
-	for _, dstItem := range dst.Content {
-		if dstItem.Kind != yaml.MappingNode {
+	for i, item := range items.Content {
+		effective := dereference(item)
+		if effective.Kind != yaml.MappingNode {
 			continue
 		}
-
-		// Verifica cada campo do template
-		for i := 0; i < len(templateItem.Content)-1; i += 2 {
-			tmplKey := templateItem.Content[i]
-			tmplVal := templateItem.Content[i+1]
-
-			// Se o campo não existe no item do usuário, adiciona com valor default
-			idx := findKeyIndex(dstItem, tmplKey.Value)
-			if idx == -1 {
-				keyCopy := copyNode(tmplKey)
-				valCopy := emptyValueNode(tmplVal)
-				dstItem.Content = append(dstItem.Content, keyCopy, valCopy)
-				changed = true
-				continue
-			}
-
-			dstVal := dstItem.Content[idx+1]
-			switch {
-			case isEmptyString(dstVal) && isTypedScalar(tmplVal):
-				// Campo numérico/booleano com valor "" quebra o parse do YAML: usa o default do template
-				dstItem.Content[idx+1] = emptyValueNode(tmplVal)
-				changed = true
-			case dstVal.Kind == yaml.MappingNode && tmplVal.Kind == yaml.MappingNode:
-				// Objeto aninhado (ex: routes): completa os campos faltantes com valores vazios
-				if mergeEmptyFields(dstVal, tmplVal) {
-					changed = true
-				}
-			}
+		if effective != item {
+			effective = copyContainer(item)
+			items.Content[i] = effective
 		}
+		repairLegacyFields(effective, template.Content[0], true)
 	}
-
-	return changed
 }
 
-// mergeEmptyFields adiciona ao mapping do usuário os campos do template que faltam, com valores vazios
-func mergeEmptyFields(dst, src *yaml.Node) bool {
-	changed := false
-	for i := 0; i < len(src.Content)-1; i += 2 {
-		srcKey := src.Content[i]
-		srcVal := src.Content[i+1]
-
-		idx := findKeyIndex(dst, srcKey.Value)
-		if idx == -1 {
-			dst.Content = append(dst.Content, copyNode(srcKey), emptyValueNode(srcVal))
-			changed = true
-			continue
-		}
-		if dstVal := dst.Content[idx+1]; dstVal.Kind == yaml.MappingNode && srcVal.Kind == yaml.MappingNode {
-			if mergeEmptyFields(dstVal, srcVal) {
-				changed = true
+func repairLegacyFields(item, template *yaml.Node, repairScalars bool) {
+	for i := 0; i < len(template.Content); i += 2 {
+		name := template.Content[i].Value
+		defaultValue := template.Content[i+1]
+		value := dereference(configField(item, name))
+		if value == nil || (repairScalars && isLegacyEmptyNumber(value, defaultValue)) {
+			setConfigField(item, name, emptyTemplateValue(defaultValue))
+		} else if value.Kind == yaml.MappingNode && defaultValue.Kind == yaml.MappingNode {
+			child, err := editConfigContainer(item, name, yaml.MappingNode)
+			if err == nil {
+				repairLegacyFields(child, defaultValue, false)
 			}
-		}
-	}
-	return changed
-}
-
-// emptyValueNode cria um nó yaml com valor default baseado no tipo do nó de referência.
-// Sequências viram [], textos viram "", escalares tipados (números, booleanos) recebem
-// o valor do template (pois "" não é válido para eles) e mappings mantêm os campos do
-// template com valores vazios (ex: routes: {gateway: "", networks: []}).
-func emptyValueNode(ref *yaml.Node) *yaml.Node {
-	if isTypedScalar(ref) {
-		return &yaml.Node{
-			Kind:  yaml.ScalarNode,
-			Tag:   ref.ShortTag(),
-			Value: ref.Value,
-		}
-	}
-
-	switch ref.Kind {
-	case yaml.SequenceNode:
-		return &yaml.Node{
-			Kind:  yaml.SequenceNode,
-			Tag:   "!!seq",
-			Style: yaml.FlowStyle,
-		}
-	case yaml.MappingNode:
-		node := &yaml.Node{
-			Kind: yaml.MappingNode,
-			Tag:  "!!map",
-		}
-		if len(ref.Content) == 0 {
-			node.Style = yaml.FlowStyle
-		}
-		for i := 0; i < len(ref.Content)-1; i += 2 {
-			node.Content = append(node.Content, copyNode(ref.Content[i]), emptyValueNode(ref.Content[i+1]))
-		}
-		return node
-	default:
-		return &yaml.Node{
-			Kind:  yaml.ScalarNode,
-			Tag:   "!!str",
-			Value: "",
 		}
 	}
 }
 
-// isTypedScalar indica se o nó é um escalar não-texto (int, float, bool)
+func isLegacyEmptyNumber(value, template *yaml.Node) bool {
+	return value.ShortTag() == "!!str" && value.Value == "" && isTypedScalar(template)
+}
+
 func isTypedScalar(node *yaml.Node) bool {
-	if node.Kind != yaml.ScalarNode {
-		return false
-	}
 	switch node.ShortTag() {
 	case "!!int", "!!float", "!!bool":
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
-// isEmptyString indica se o nó é um escalar de texto vazio ("")
-func isEmptyString(node *yaml.Node) bool {
-	return node.Kind == yaml.ScalarNode && node.Value == "" && node.ShortTag() == "!!str"
-}
-
-// findKeyIndex procura uma chave em um MappingNode e retorna o índice dela.
-// Retorna -1 se não encontrada.
-func findKeyIndex(mapping *yaml.Node, key string) int {
-	for i := 0; i < len(mapping.Content)-1; i += 2 {
-		if mapping.Content[i].Value == key {
-			return i
-		}
+func emptyTemplateValue(template *yaml.Node) *yaml.Node {
+	switch template.Kind {
+	case yaml.MappingNode:
+		node := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		repairLegacyFields(node, template, false)
+		return node
+	case yaml.SequenceNode:
+		return &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle}
 	}
-	return -1
-}
-
-// copyNode cria uma cópia profunda de um yaml.Node
-func copyNode(node *yaml.Node) *yaml.Node {
-	if node == nil {
-		return nil
+	if isTypedScalar(template) {
+		return scalar(template.ShortTag(), template.Value)
 	}
-
-	cp := &yaml.Node{
-		Kind:        node.Kind,
-		Style:       node.Style,
-		Tag:         node.Tag,
-		Value:       node.Value,
-		Anchor:      node.Anchor,
-		HeadComment: node.HeadComment,
-		LineComment: node.LineComment,
-		FootComment: node.FootComment,
-	}
-
-	for _, child := range node.Content {
-		cp.Content = append(cp.Content, copyNode(child))
-	}
-
-	return cp
+	return scalar("!!str", "")
 }

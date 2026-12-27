@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Action sshControl v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "description", "target", "command"],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}\\.[a-z][a-z0-9_]{0,31}$"},
+    "description": {"$ref": "#/$defs/nonBlank"},
+    "target": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$"},
+    "examples": {
+      "type": "array",
+      "default": [],
+      "items": {"$ref": "#/$defs/nonBlank"}
+    },
+    "parameters": {
+      "type": "object",
+      "default": {},
+      "propertyNames": {"$ref": "#/$defs/fieldName"},
+      "additionalProperties": {"$ref": "#/$defs/parameter"}
+    },
+    "timeout": {"type": "string", "pattern": "^(?:[1-9]|[1-9][0-9]|1[01][0-9]|120)s$", "default": "30s"},
+    "command": {
+      "type": "array",
+      "minItems": 1,
+      "prefixItems": [
+        {"allOf": [{"$ref": "#/$defs/nonBlank"}, {"$ref": "#/$defs/argumentText"}]}
+      ],
+      "items": {
+        "oneOf": [{"$ref": "#/$defs/argumentText"}, {"$ref": "#/$defs/argumentReference"}]
+      }
+    },
+    "output": {"$ref": "#/$defs/output", "default": {"format": "text"}}
+  },
+  "$defs": {
+    "nonBlank": {"type": "string", "pattern": "[^\t\n\u000b\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"},
+    "token": {
+      "type": "string",
+      "minLength": 1,
+      "not": {"pattern": "[\t\n\u000b\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"}
+    },
+    "fieldName": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
+    "int32": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647},
+    "argumentText": {"type": "string", "not": {"pattern": "\u0000"}},
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description", "type", "min", "max"],
+      "properties": {
+        "description": {"$ref": "#/$defs/nonBlank"},
+        "type": {"const": "integer"},
+        "min": {"$ref": "#/$defs/int32"},
+        "max": {"$ref": "#/$defs/int32"},
+        "default": {"$ref": "#/$defs/int32"}
+      }
+    },
+    "argumentReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "binding": {"$ref": "#/$defs/fieldName"},
+        "parameter": {"$ref": "#/$defs/fieldName"},
+        "flag": {"type": "string", "pattern": "^--[A-Za-z][A-Za-z0-9-]*$"}
+      },
+      "oneOf": [{"required": ["binding"]}, {"required": ["parameter"]}]
+    },
+    "output": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["format"],
+          "properties": {"format": {"const": "text"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["format", "fields"],
+          "properties": {
+            "format": {"const": "table"},
+            "fields": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {"$ref": "#/$defs/fieldName", "not": {"const": "highlighted"}},
+              "additionalProperties": {"$ref": "#/$defs/column"}
+            },
+            "highlight": {"$ref": "#/$defs/highlight"}
+          }
+        }
+      ]
+    },
+    "column": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["column", "type"],
+      "properties": {
+        "column": {"$ref": "#/$defs/token"},
+        "type": {"enum": ["string", "percent"]},
+        "missing": {
+          "type": "array",
+          "default": [],
+          "items": {"$ref": "#/$defs/token"}
+        }
+      }
+    },
+    "highlight": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "operator", "parameter"],
+      "properties": {
+        "field": {"$ref": "#/$defs/fieldName"},
+        "operator": {"const": "greater_than"},
+        "parameter": {"$ref": "#/$defs/fieldName"}
+      }
+    }
+  }
+}

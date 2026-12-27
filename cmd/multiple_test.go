@@ -4,10 +4,43 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/alexeiev/sshControl/config"
 )
+
+func TestAutoCreateDirectAndBatchPreserveConfig(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), config.ConfigFileName)
+	const initial = `schema_version: 1
+config: {auto_create: true, mcp: {enabled: true}}
+hosts: [] # inventário
+extension: {owner: ops}
+`
+	if err := os.WriteFile(path, []byte(initial), 0600); err != nil {
+		t.Fatal(err)
+	}
+	autoCreateHost(path, "direto", "direct.example.org", 22)
+	autoCreateHostsFromResults(path, []HostResult{
+		{Host: "lote", Hostname: "batch.example.org", Port: 22, Success: true, ShouldAutoCreate: true},
+		{Host: "repetido", Hostname: "batch.example.org", Port: 2222, Success: true, ShouldAutoCreate: true},
+		{Host: "falhou", Hostname: "failed.example.org", Port: 22, ShouldAutoCreate: true},
+	})
+	cfg, err := config.LoadConfig(path)
+	if err != nil || len(cfg.Hosts) != 2 || !cfg.Config.MCP.Enabled {
+		t.Fatalf("configuração após auto_create = %+v, %v", cfg, err)
+	}
+	for _, name := range []string{"direto", "lote"} {
+		if host := cfg.FindHost(name); host == nil || !host.IsAutoCreated() {
+			t.Errorf("host automático %q não foi salvo com sua tag", name)
+		}
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(contents), "# inventário") || !strings.Contains(string(contents), "owner: ops") {
+		t.Fatalf("auto_create perdeu conteúdo do perfil: %v\n%s", err, contents)
+	}
+}
 
 func TestResolveHostInputs(t *testing.T) {
 	t.Parallel()

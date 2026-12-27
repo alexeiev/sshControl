@@ -1,0 +1,12 @@
+{
+  "action_id": "linux.health",
+  "status": "ok",
+  "results": [
+    {
+      "target": "amostra",
+      "status": "ok",
+      "stdout": " 14:02:11 up 63 days,  4:27,  0 users,  load average: 0.12, 0.09, 0.08\n",
+      "duration_ms": 0
+    }
+  ]
+}

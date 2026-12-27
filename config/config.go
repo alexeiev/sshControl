@@ -1,11 +1,13 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
 
+	"github.com/alexeiev/sshControl/internal/profilefile"
 	"gopkg.in/yaml.v3"
 )
 
@@ -25,11 +27,27 @@ type JumpHost struct {
 	Routes         *JumpHostRoutes `yaml:"routes,omitempty"`           // Rotas criadas antes do 'sc tunnel' para alcançar o jump host
 }
 
+func (j *JumpHost) UnmarshalYAML(node *yaml.Node) error {
+	type fields JumpHost
+	if err := node.Decode((*fields)(j)); err != nil {
+		return err
+	}
+	if configField(node, "port") == nil {
+		j.Port = 22
+	}
+	return nil
+}
+
 // JumpHostRoutes define rotas estáticas necessárias para alcançar o jump host
 // (ex: quando a VPN está em outro equipamento da rede local)
 type JumpHostRoutes struct {
 	Gateway  string   `yaml:"gateway,omitempty"`  // Gateway das rotas (ex: 192.168.1.36)
 	Networks []string `yaml:"networks,omitempty"` // Redes em notação CIDR (ex: 10.0.0.0/8)
+}
+
+// MCPConfig controla a publicação de actions no servidor MCP do perfil.
+type MCPConfig struct {
+	Enabled bool `yaml:"enabled"`
 }
 
 // HasRoutes indica se o jump host possui gateway e redes configurados
@@ -39,6 +57,7 @@ func (j *JumpHost) HasRoutes() bool {
 
 // Config representa a seção de configuração global
 type Config struct {
+	MCP          MCPConfig  `yaml:"mcp"`
 	DefaultUser  string     `yaml:"default_user"`
 	AutoCreate   bool       `yaml:"auto_create"`    // Se true, salva hosts não cadastrados automaticamente
 	DirCpDefault string     `yaml:"dir_cp_default"` // Diretório padrão para downloads (ex: ~/sshControl)
@@ -56,31 +75,31 @@ type Host struct {
 	Tags []string `yaml:"tags"`
 }
 
-// ConfigFile representa a estrutura completa do arquivo YAML
-type ConfigFile struct {
-	Config Config `yaml:"config"`
-	Hosts  []Host `yaml:"hosts"`
+func (h *Host) UnmarshalYAML(node *yaml.Node) error {
+	type fields Host
+	if err := node.Decode((*fields)(h)); err != nil {
+		return err
+	}
+	if configField(node, "port") == nil {
+		h.Port = 22
+	}
+	return nil
 }
 
-// LoadConfig carrega o arquivo de configuração YAML
+// ConfigFile representa a estrutura completa do arquivo YAML
+type ConfigFile struct {
+	SchemaVersion int    `yaml:"schema_version"`
+	Config        Config `yaml:"config"`
+	Hosts         []Host `yaml:"hosts"`
+}
+
+// LoadConfig valida e carrega o arquivo de configuração sem gravá-lo.
 func LoadConfig(filename string) (*ConfigFile, error) {
-	data, err := os.ReadFile(filename)
+	doc, err := readConfigDocument(filename)
 	if err != nil {
-		return nil, fmt.Errorf("erro ao ler arquivo: %w", err)
+		return nil, fmt.Errorf("erro ao ler %s: %w", filename, err)
 	}
-
-	var cfg ConfigFile
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("erro ao parsear YAML: %w", err)
-	}
-
-	// Aplica valores default para campos não definidos
-	cfg.applyDefaults()
-
-	// NOTA: A validação de chaves SSH agora é feita apenas para o usuário efetivo
-	// através da função ValidateEffectiveUserSSHKeys, chamada após determinar o usuário
-
-	return &cfg, nil
+	return doc.decode()
 }
 
 // ValidateEffectiveUserSSHKeys valida as chaves SSH apenas do usuário efetivo
@@ -255,21 +274,87 @@ func (c *ConfigFile) AddHost(host Host) {
 	c.Hosts = append(c.Hosts, host)
 }
 
-// SaveConfig salva a configuração atual no arquivo YAML
+// SaveConfig grava uma definição completa. Para auto_create use SaveDiscoveredHosts.
 func (c *ConfigFile) SaveConfig(filename string) error {
-	data, err := yaml.Marshal(c)
+	snapshot := *c
+	if snapshot.SchemaVersion == 0 {
+		snapshot.SchemaVersion = CurrentSchemaVersion
+	}
+	if snapshot.SchemaVersion != CurrentSchemaVersion {
+		return fmt.Errorf("schema_version %d não pode ser gravada por este sc", snapshot.SchemaVersion)
+	}
+	data, err := marshalConfig(&snapshot)
 	if err != nil {
-		return fmt.Errorf("erro ao serializar configuração: %w", err)
+		return err
 	}
-
-	// Adiciona o marcador YAML no início
-	content := "---\n" + string(data) + "...\n"
-
-	if err := os.WriteFile(filename, []byte(content), 0644); err != nil {
-		return fmt.Errorf("erro ao salvar arquivo: %w", err)
+	path, err := configTarget(filename)
+	if err != nil {
+		return err
 	}
+	if _, _, err := readCurrentConfig(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return profilefile.WithLock(path, func() error {
+		doc, _, err := readCurrentConfig(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return profilefile.WriteAtomic(path, data, 0600)
+		}
+		if err != nil {
+			return err
+		}
+		return profilefile.WriteAtomic(path, data, doc.mode)
+	})
+}
 
-	return nil
+// SaveDiscoveredHosts acrescenta hosts à versão mais recente do arquivo.
+func SaveDiscoveredHosts(filename string, hosts []Host) ([]Host, error) {
+	if len(hosts) == 0 {
+		return nil, nil
+	}
+	path, err := configTarget(filename)
+	if err != nil {
+		return nil, err
+	}
+	if _, cfg, err := readCurrentConfig(path); err != nil || !cfg.Config.AutoCreate {
+		return nil, err
+	}
+	var added []Host
+	err = profilefile.WithLock(path, func() error {
+		doc, cfg, err := readCurrentConfig(path)
+		if err != nil || !cfg.Config.AutoCreate {
+			return err
+		}
+		for _, host := range hosts {
+			if cfg.FindHost(host.Name) != nil || cfg.FindHostByAddress(host.Host) != nil {
+				continue
+			}
+			cfg.AddHost(host)
+			added = append(added, host)
+		}
+		if len(added) == 0 {
+			return nil
+		}
+		list, err := editConfigContainer(doc.root(), "hosts", yaml.SequenceNode)
+		if err != nil {
+			return err
+		}
+		for _, host := range added {
+			var entry yaml.Node
+			if err := entry.Encode(host); err != nil {
+				return err
+			}
+			list.Content = append(list.Content, &entry)
+		}
+		data, err := marshalConfig(&doc.node)
+		if err != nil {
+			return err
+		}
+		return profilefile.WriteAtomic(path, data, doc.mode)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return added, nil
 }
 
 // FindHostsByTag retorna todos os hosts que possuem a tag especificada

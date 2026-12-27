@@ -1,0 +1,29 @@
+schema_version: 1
+id: openshift.node_usage
+description: Mostra o uso de CPU dos nós do OpenShift e destaca os que ultrapassam o limite.
+examples:
+  - "Valida o uso nos nós do OpenShift de produção"
+target: openshift-prod
+timeout: 30s
+parameters:
+  cpu_limit:
+    description: Limite de CPU em percentual. Destaque somente acima deste valor.
+    type: integer
+    min: 1
+    max: 100
+    default: 80
+command:
+  - "oc"
+  - {binding: kube_context, flag: "--context"}
+  - "adm"
+  - "top"
+  - "nodes"
+output:
+  format: table
+  fields:
+    node: {column: "NAME", type: string}
+    cpu_percent: {column: "CPU(%)", type: percent, missing: ["<unknown>"]}
+  highlight:
+    field: cpu_percent
+    operator: greater_than
+    parameter: cpu_limit

@@ -127,7 +127,7 @@ func ConnectMultiple(cfg *config.ConfigFile, configPath string, hostArgs []strin
 
 	// Auto-criação de hosts após execução bem-sucedida
 	if cfg.Config.AutoCreate {
-		autoCreateHostsFromResults(cfg, configPath, allResults)
+		autoCreateHostsFromResults(configPath, allResults)
 	}
 }
 
@@ -246,43 +246,35 @@ func executeOnHost(cfg *config.ConfigFile, hostArg string, effectiveUser *config
 }
 
 // autoCreateHostsFromResults adiciona hosts não cadastrados ao arquivo de configuração
-func autoCreateHostsFromResults(cfg *config.ConfigFile, configPath string, results []HostResult) {
-	var hostsToCreate []HostResult
+func autoCreateHostsFromResults(configPath string, results []HostResult) {
+	var hostsToCreate []config.Host
 
 	// Coleta hosts que devem ser auto-criados (apenas os bem-sucedidos)
 	for _, result := range results {
 		if result.Success && result.ShouldAutoCreate {
-			hostsToCreate = append(hostsToCreate, result)
+			hostsToCreate = append(hostsToCreate, config.Host{
+				Name: result.Host,
+				Host: result.Hostname,
+				Port: result.Port,
+				Tags: []string{"autocreated"},
+			})
 		}
 	}
-
-	if len(hostsToCreate) == 0 {
+	added, err := config.SaveDiscoveredHosts(configPath, hostsToCreate)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "\n⚠️  Aviso: Não foi possível salvar os hosts no config.yaml: %v\n", err)
 		return
 	}
-
-	// Adiciona os hosts à configuração
-	for _, result := range hostsToCreate {
-		newHost := config.Host{
-			Name: result.Host,
-			Host: result.Hostname,
-			Port: result.Port,
-			Tags: []string{"autocreated"},
-		}
-		cfg.AddHost(newHost)
-	}
-
-	// Salva a configuração
-	if err := cfg.SaveConfig(configPath); err != nil {
-		fmt.Fprintf(os.Stderr, "\n⚠️  Aviso: Não foi possível salvar os hosts no config.yaml: %v\n", err)
+	if len(added) == 0 {
 		return
 	}
 
 	// Exibe mensagem informativa
 	fmt.Println()
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Printf("✅ %d host(s) adicionado(s) automaticamente ao config.yaml:\n", len(hostsToCreate))
-	for _, result := range hostsToCreate {
-		fmt.Printf("   - %s (%s:%d) [autocreated]\n", result.Host, result.Hostname, result.Port)
+	fmt.Printf("✅ %d host(s) adicionado(s) automaticamente ao config.yaml:\n", len(added))
+	for _, host := range added {
+		fmt.Printf("   - %s (%s:%d) [autocreated]\n", host.Name, host.Host, host.Port)
 	}
 	fmt.Println()
 	fmt.Println("📝 Finalize a configuração dos hosts editando o arquivo:")

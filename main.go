@@ -250,10 +250,15 @@ AUTOR
   @alexeiev
 
 CONFIGURAÇÃO
-  Por padrão, o arquivo de configuração fica em: ~/.sshControl/config.yaml
-  Para usar outro arquivo, defina: export SCCONFIG=/diretorio-local/config.yaml
-  Se SCCONFIG estiver ausente ou vazia, o caminho padrão será usado.
-  Se o arquivo escolhido não existir, um template será criado automaticamente.
+  O perfil padrão fica em ~/.sshControl/ e contém config.yaml, mcp/ e mcp_roles/.
+  Para usar outro perfil, defina: export SCCONFIG=/diretorio-local
+  Se usava SCCONFIG com um caminho terminado em config.yaml, informe o diretório pai.
+  O sc cria a estrutura do perfil quando necessário e migra configurações antigas
+  sem schema_version, preservando uma cópia antes da gravação.
+  As actions ficam em mcp/ e os vínculos locais em mcp_roles/.
+  Use sc action validate <arquivo> para validar uma action sem carregar o perfil.
+  Com config.mcp.enabled: true, sc mcp expõe via stdio as actions aprovadas
+  com sc action enable <id> --mcp. O cliente MCP inicia esse comando.
   Os logs e o estado dos tunnels permanecem em ~/.sshControl/tunnels.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -515,6 +520,8 @@ func init() {
 	rootCmd.AddCommand(cpCmd)
 	rootCmd.AddCommand(pfCmd)
 	rootCmd.AddCommand(tunnelCmd)
+	rootCmd.AddCommand(cmd.NewActionCommand())
+	rootCmd.AddCommand(cmd.NewMCPCommand(version))
 	tunnelCmd.AddCommand(tunnelStopCmd)
 	tunnelCmd.AddCommand(tunnelStatusCmd)
 	cpCmd.AddCommand(cpDownCmd)

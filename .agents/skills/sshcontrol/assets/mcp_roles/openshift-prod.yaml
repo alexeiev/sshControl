@@ -1,0 +1,6 @@
+# Exemplo local. Substitua os valores pelos aliases e pelo contexto do perfil.
+host: ocp-admin-exemplo
+# Use jump_host quando o acesso ao host exigir um salto separado.
+jump_host: bastion-exemplo
+values:
+  kube_context: ocp-exemplo
