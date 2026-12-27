@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -279,10 +281,52 @@ func freePort(t *testing.T) int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
-// startTestSSHServer inicia um servidor SSH mínimo com suporte a direct-tcpip
+// startTestSSHServer inicia um servidor SSH mínimo com suporte a direct-tcpip.
 func startTestSSHServer(t *testing.T, user, password string, signers ...ssh.Signer) (string, ssh.PublicKey) {
 	t.Helper()
+	cfg := &ssh.ServerConfig{
+		PasswordCallback: func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
+			if c.User() == user && string(pass) == password {
+				return nil, nil
+			}
+			return nil, errors.New("senha incorreta")
+		},
+	}
+	return startTestSSHServerWithConfig(t, cfg, signers...)
+}
 
+func startTestJumpSSHServer(t *testing.T, user string, signers ...ssh.Signer) (address string, hostKey ssh.PublicKey, keyPath string) {
+	t.Helper()
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicKey, err := ssh.NewPublicKey(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateKey, err := ssh.MarshalPrivateKey(private, "teste do salto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath = filepath.Join(t.TempDir(), "jump_key")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(privateKey), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{
+		PublicKeyCallback: func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			if c.User() == user && bytes.Equal(key.Marshal(), publicKey.Marshal()) {
+				return nil, nil
+			}
+			return nil, errors.New("chave incorreta")
+		},
+	}
+	address, hostKey = startTestSSHServerWithConfig(t, cfg, signers...)
+	return address, hostKey, keyPath
+}
+
+func startTestSSHServerWithConfig(t *testing.T, cfg *ssh.ServerConfig, signers ...ssh.Signer) (string, ssh.PublicKey) {
+	t.Helper()
 	if len(signers) == 0 {
 		_, priv, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
@@ -295,14 +339,6 @@ func startTestSSHServer(t *testing.T, user, password string, signers ...ssh.Sign
 		signers = append(signers, signer)
 	}
 
-	cfg := &ssh.ServerConfig{
-		PasswordCallback: func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
-			if c.User() == user && string(pass) == password {
-				return nil, nil
-			}
-			return nil, errors.New("senha incorreta")
-		},
-	}
 	for _, signer := range signers {
 		cfg.AddHostKey(signer)
 	}

@@ -485,6 +485,11 @@ AUTENTICAÇÃO
   Tem precedência sobre -a. Se SCPW não estiver definida (ou vazia),
   a execução é interrompida com erro.
 
+  Com um salto SSH, -a e -P fornecem a senha do destino final. O salto usa
+  suas próprias chaves ou, em modo interativo, pede uma senha separada.
+  Em lote e com -P não há prompt do salto. No sc tunnel, o jump host é o
+  próprio destino, então -a e -P fornecem a senha dele.
+
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 MAIS INFORMAÇÕES
@@ -910,6 +915,7 @@ func runCpDown(cobraCmd *cobra.Command, args []string) {
 		verbose,
 		cmd.HostKeyOptions{IgnoreMismatch: ignoreHostKey},
 	)
+	sshConn.InteractivePasswordAllowed = !envPassword
 
 	// Cria transferência
 	ft := &cmd.FileTransfer{
@@ -1099,6 +1105,7 @@ func runCpUp(cobraCmd *cobra.Command, args []string) {
 		verbose,
 		cmd.HostKeyOptions{IgnoreMismatch: ignoreHostKey},
 	)
+	sshConn.InteractivePasswordAllowed = !envPassword
 
 	cmd.PrintOperationHeader(fmt.Sprintf("Enviando %s para %s@%s:%s", localPath, usernameToUse, hostname, remotePath), selectedJumpHost)
 	startTime := time.Now()
@@ -1248,6 +1255,7 @@ func runPortForward(cobraCmd *cobra.Command, args []string) {
 		verbose,
 		cmd.HostKeyOptions{IgnoreMismatch: ignoreHostKey},
 	)
+	sshConn.InteractivePasswordAllowed = !envPassword
 
 	// Cria sessão de port forward
 	pf := cmd.NewPortForwardSession(sshConn, cmd.PortForward{

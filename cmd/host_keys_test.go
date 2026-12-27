@@ -97,8 +97,10 @@ func TestHostKeyAlgorithmNegotiation(t *testing.T) {
 				target, _ := startTestSSHServer(t, "user", "secret", signers...)
 				addresses := []string{target}
 				var jumpHost *config.JumpHost
+				var jumpKeys []string
 				if viaJump {
-					jump, _ := startTestSSHServer(t, "user", "secret", signers...)
+					jump, _, jumpKeyPath := startTestJumpSSHServer(t, "user", signers...)
+					jumpKeys = []string{jumpKeyPath}
 					addresses = append(addresses, jump)
 					host, portText, err := net.SplitHostPort(jump)
 					if err != nil {
@@ -135,7 +137,7 @@ func TestHostKeyAlgorithmNegotiation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				connection := NewSSHConnection("user", host, port, nil, "secret", jumpHost, nil, "", false, "", 0, false, HostKeyOptions{KnownHostsFile: filename})
+				connection := NewSSHConnection("user", host, port, nil, "secret", jumpHost, jumpKeys, "", false, "", 0, false, HostKeyOptions{KnownHostsFile: filename})
 				connection.InteractivePasswordAllowed = false
 				cfg, err := connection.createSSHConfig()
 				if err != nil {
@@ -355,7 +357,7 @@ func TestConcurrentUnknownHostIsSavedOnce(t *testing.T) {
 func TestHostKeyChecksDuringDirectAndJumpHandshakes(t *testing.T) {
 	t.Parallel()
 	target, targetKey := startTestSSHServer(t, "user", "secret")
-	jump, jumpKey := startTestSSHServer(t, "user", "secret")
+	jump, jumpKey, jumpKeyPath := startTestJumpSSHServer(t, "user")
 	host, portText, err := net.SplitHostPort(target)
 	if err != nil {
 		t.Fatal(err)
@@ -386,10 +388,12 @@ func TestHostKeyChecksDuringDirectAndJumpHandshakes(t *testing.T) {
 				options.KnownHostsFile = filepath.Join(t.TempDir(), "known_hosts")
 			}
 			var via *config.JumpHost
+			var jumpKeys []string
 			if mode != "direct" {
+				jumpKeys = []string{jumpKeyPath}
 				via = &config.JumpHost{Name: "jump", Host: jumpHost, Port: jumpPort, User: "user"}
 			}
-			connection := NewSSHConnection("user", host, port, nil, "secret", via, nil, "", false, "", 0, false, options)
+			connection := NewSSHConnection("user", host, port, nil, "secret", via, jumpKeys, "", false, "", 0, false, options)
 			connection.InteractivePasswordAllowed = false
 			cfg, err := connection.createSSHConfig()
 			if err != nil {

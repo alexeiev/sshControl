@@ -25,7 +25,7 @@ type SSHConnection struct {
 	Host                       string
 	Port                       int
 	SSHKeys                    []string // Múltiplas chaves SSH para tentar autenticação
-	Password                   string   // Senha pré-fornecida (opcional)
+	Password                   string   // Senha pré-fornecida apenas para o destino (opcional)
 	JumpHost                   *config.JumpHost
 	JumpHostSSHKeys            []string // Múltiplas chaves SSH para o jump host
 	Command                    string
@@ -180,11 +180,14 @@ func (s *SSHConnection) ExecuteCommand() (resultErr error) {
 
 // createSSHConfig cria a configuração do cliente SSH
 func (s *SSHConnection) createSSHConfig() (*ssh.ClientConfig, error) {
-	return s.createSSHConfigWithContext(fmt.Sprintf("%s@%s:%d", s.User, s.Host, s.Port))
+	address := net.JoinHostPort(s.Host, fmt.Sprint(s.Port))
+	context := fmt.Sprintf("%s@%s:%d", s.User, s.Host, s.Port)
+	authMethods := s.createAuthMethods(s.SSHKeys, s.Password, context)
+	return s.createSSHConfigForHost(s.User, address, authMethods)
 }
 
 // createAuthMethods cria os métodos de autenticação para SSH
-func (s *SSHConnection) createAuthMethods(sshKeyPaths []string, context string) []ssh.AuthMethod {
+func (s *SSHConnection) createAuthMethods(sshKeyPaths []string, password, context string) []ssh.AuthMethod {
 	authMethods := []ssh.AuthMethod{}
 	var authNames []string
 
@@ -222,9 +225,8 @@ func (s *SSHConnection) createAuthMethods(sshKeyPaths []string, context string) 
 	}
 
 	// Adiciona autenticação por senha
-	if s.Password != "" {
-		// Se a senha foi pré-fornecida, usa ela diretamente
-		authMethods = append(authMethods, ssh.Password(s.Password))
+	if password != "" {
+		authMethods = append(authMethods, ssh.Password(password))
 		s.debugLog("Senha: pré-fornecida")
 		authNames = append(authNames, "password (pré-fornecida)")
 	} else if s.InteractivePasswordAllowed {
@@ -248,26 +250,31 @@ func (s *SSHConnection) createAuthMethods(sshKeyPaths []string, context string) 
 	return authMethods
 }
 
-// createSSHConfigWithContext cria a configuração do cliente SSH com contexto para prompts
-func (s *SSHConnection) createSSHConfigWithContext(context string) (*ssh.ClientConfig, error) {
-	authMethods := s.createAuthMethods(s.SSHKeys, context)
+// createSSHConfigForHost aplica a mesma verificação de identidade a cada conexão.
+func (s *SSHConnection) createSSHConfigForHost(user, address string, authMethods []ssh.AuthMethod) (*ssh.ClientConfig, error) {
 	hostKeyCallback, err := s.hostKeyCallback()
 	if err != nil {
 		return nil, err
 	}
-	hostKeyAlgorithms, err := s.hostKeyAlgorithms(net.JoinHostPort(s.Host, fmt.Sprint(s.Port)))
+	hostKeyAlgorithms, err := s.hostKeyAlgorithms(address)
 	if err != nil {
 		return nil, err
 	}
-
-	config := &ssh.ClientConfig{
-		User:              s.User,
+	return &ssh.ClientConfig{
+		User:              user,
 		Auth:              authMethods,
 		HostKeyCallback:   hostKeyCallback,
 		HostKeyAlgorithms: hostKeyAlgorithms,
-	}
+	}, nil
+}
 
-	return config, nil
+// createJumpHostSSHConfig configura a autenticação do salto separadamente.
+func (s *SSHConnection) createJumpHostSSHConfig(address string) (*ssh.ClientConfig, error) {
+	jump := s.JumpHost
+	s.debugLog("Preparando autenticação do Jump Host: %s (%s@%s:%d)", jump.Name, jump.User, jump.Host, jump.Port)
+	context := fmt.Sprintf("%s@%s (Jump Host)", jump.User, jump.Host)
+	authMethods := s.createAuthMethods(s.JumpHostSSHKeys, "", context)
+	return s.createSSHConfigForHost(jump.User, address, authMethods)
 }
 
 // dial conecta ao host (via Jump Host se necessário)
@@ -286,26 +293,10 @@ func (s *SSHConnection) dial(config *ssh.ClientConfig) (*ssh.Client, error) {
 		return client, nil
 	}
 
-	// Cria métodos de autenticação específicos para o Jump Host
-	s.debugLog("Preparando autenticação do Jump Host: %s (%s@%s:%d)", s.JumpHost.Name, s.JumpHost.User, s.JumpHost.Host, s.JumpHost.Port)
-	jumpAuthMethods := s.createAuthMethods(s.JumpHostSSHKeys, fmt.Sprintf("%s@%s (Jump Host)", s.JumpHost.User, s.JumpHost.Host))
-
-	hostKeyCallback, err := s.hostKeyCallback()
-	if err != nil {
-		return nil, err
-	}
-
-	// Cria configuração separada para Jump Host
 	jumpAddress := net.JoinHostPort(s.JumpHost.Host, fmt.Sprint(s.JumpHost.Port))
-	jumpHostKeyAlgorithms, err := s.hostKeyAlgorithms(jumpAddress)
+	jumpConfig, err := s.createJumpHostSSHConfig(jumpAddress)
 	if err != nil {
 		return nil, err
-	}
-	jumpConfig := &ssh.ClientConfig{
-		User:              s.JumpHost.User,
-		Auth:              jumpAuthMethods,
-		HostKeyCallback:   hostKeyCallback,
-		HostKeyAlgorithms: jumpHostKeyAlgorithms,
 	}
 
 	// Conecta ao Jump Host

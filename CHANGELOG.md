@@ -7,6 +7,11 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Restringe os downloads recursivos com `sc cp down -r` ao diretório escolhido, validando os nomes recebidos do servidor SFTP e bloqueando gravações fora do destino por links simbólicos.
+- Mantém a senha fornecida com `-a` ou `-P` restrita ao servidor de destino. O jump host autentica com suas próprias chaves ou solicita uma senha separada quando o modo permite.
+
 ## [1.2.1] - 2026-11-04
 
 ### Fixed
