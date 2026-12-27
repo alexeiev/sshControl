@@ -91,10 +91,10 @@ func PrepareConfigDir(messages io.Writer) (string, error) {
 		return "", fmt.Errorf("erro ao preparar %s: %w", configFile, err)
 	}
 	if created {
-		fmt.Fprintf(messages, "✓ Arquivo de configuração de exemplo criado: %s\n", configFile)
+		_, _ = fmt.Fprintf(messages, "✓ Arquivo de configuração de exemplo criado: %s\n", configFile)
 	}
 	if backup != "" {
-		fmt.Fprintf(messages, "✓ Configuração migrada para a versão %d. Backup: %s\n", CurrentSchemaVersion, backup)
+		_, _ = fmt.Fprintf(messages, "✓ Configuração migrada para a versão %d. Backup: %s\n", CurrentSchemaVersion, backup)
 	}
 	for _, name := range []string{MCPDirName, MCPRolesDirName} {
 		path := filepath.Join(configDir, name)

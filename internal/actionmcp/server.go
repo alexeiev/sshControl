@@ -154,7 +154,7 @@ func (p *profile) readApproved(only string, revisions map[string]string) (map[st
 	}
 	if len(catalog.Warnings) != 0 {
 		// Erros do decoder podem incluir valores do YAML local.
-		fmt.Fprintf(p.diagnostics, "MCP: %d problema(s) na leitura do catálogo de actions\n", len(catalog.Warnings))
+		_, _ = fmt.Fprintf(p.diagnostics, "MCP: %d problema(s) na leitura do catálogo de actions\n", len(catalog.Warnings))
 	}
 	approvals, err := actions.ReadApprovals(p.dir)
 	if err != nil {
@@ -174,7 +174,7 @@ func (p *profile) readApproved(only string, revisions map[string]string) (map[st
 		}
 		resolved, err := entry.Resolve(p.dir, cfg)
 		if err != nil {
-			fmt.Fprintf(p.diagnostics, "MCP: vínculo indisponível para a action %s\n", id)
+			_, _ = fmt.Fprintf(p.diagnostics, "MCP: vínculo indisponível para a action %s\n", id)
 			continue
 		}
 		if approval.Allows(resolved, true) {
@@ -185,7 +185,7 @@ func (p *profile) readApproved(only string, revisions map[string]string) (map[st
 }
 
 func (p *profile) profileError(message string) error {
-	fmt.Fprintln(p.diagnostics, "MCP:", message)
+	_, _ = fmt.Fprintln(p.diagnostics, "MCP:", message)
 	return errors.New(message)
 }
 

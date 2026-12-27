@@ -27,7 +27,7 @@ func TestActionCLIUsesProfileApprovalAndSSH(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer channel.Close()
+		defer func() { _ = channel.Close() }()
 		request, ok := <-requests
 		if !ok {
 			return

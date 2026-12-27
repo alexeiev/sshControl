@@ -18,7 +18,7 @@ func WithLock(path string, update func() error) error {
 	if err != nil {
 		return fmt.Errorf("erro ao abrir trava de %s: %w", path, err)
 	}
-	defer unix.Close(fd)
+	defer func() { _ = unix.Close(fd) }()
 	for {
 		err := unix.Flock(fd, unix.LOCK_EX)
 		if err == nil {
@@ -36,7 +36,7 @@ func WriteAtomic(path string, data []byte, mode os.FileMode) error {
 	if err != nil {
 		return fmt.Errorf("erro ao preparar gravação de %s: %w", path, err)
 	}
-	defer os.Remove(file.Name())
+	defer func() { _ = os.Remove(file.Name()) }()
 	if err := WriteAndClose(file, data, mode.Perm()); err != nil {
 		return fmt.Errorf("erro ao gravar %s: %w", path, err)
 	}

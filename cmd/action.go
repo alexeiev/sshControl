@@ -68,7 +68,7 @@ func newActionValidateCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("erro ao abrir a action: %w", err)
 			}
-			defer file.Close()
+			defer func() { _ = file.Close() }()
 			definition, err := actions.ReadDefinition(file)
 			if err != nil {
 				return fmt.Errorf("%s: %w", args[0], err)
@@ -92,7 +92,7 @@ func newActionValidateCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("erro ao abrir a amostra: %w", err)
 			}
-			defer input.Close()
+			defer func() { _ = input.Close() }()
 			return printActionResult(command.OutOrStdout(), actions.EvaluateSample(definition.ID, definition.Output, parameters, input), false)
 		},
 	}
@@ -227,7 +227,7 @@ func listActions(command *cobra.Command, _ []string) error {
 		return err
 	}
 	for _, warning := range catalog.Warnings {
-		fmt.Fprintf(command.ErrOrStderr(), "Aviso: %q\n", warning.Error())
+		_, _ = fmt.Fprintf(command.ErrOrStderr(), "Aviso: %q\n", warning.Error())
 	}
 	var output strings.Builder
 	for _, entry := range catalog.Entries {
@@ -238,7 +238,7 @@ func listActions(command *cobra.Command, _ []string) error {
 		switch {
 		case err != nil:
 			status = "vínculo inválido"
-			fmt.Fprintf(command.ErrOrStderr(), "Aviso: %q: %q\n", id, err.Error())
+			_, _ = fmt.Fprintf(command.ErrOrStderr(), "Aviso: %q: %q\n", id, err.Error())
 		case approval.Allows(resolved, true):
 			status = "aprovada para CLI e MCP"
 		case approval.Allows(resolved, false):

@@ -46,7 +46,7 @@ func readRole(profileDir, name string) (roleBinding, error) {
 	if err != nil {
 		return roleBinding{}, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	root, err := readYAMLMapping(file)
 	if err != nil {
 		return roleBinding{}, fmt.Errorf("%s: %w", path, err)

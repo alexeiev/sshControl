@@ -145,7 +145,7 @@ func prepareConfigFile(filename string, allowCreate bool) (bool, string, error) 
 		_, err := doc.decode()
 		return false, "", err
 	}
-	if err != nil && !(allowCreate && errors.Is(err, os.ErrNotExist)) {
+	if err != nil && (!allowCreate || !errors.Is(err, os.ErrNotExist)) {
 		return false, "", err
 	}
 

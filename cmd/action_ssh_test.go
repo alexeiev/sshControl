@@ -97,7 +97,7 @@ func TestActionSSHExec(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				defer channel.Close()
+				defer func() { _ = channel.Close() }()
 				request, open := <-requests
 				if !open {
 					return
@@ -243,7 +243,7 @@ func TestActionSSHTimeoutClosesTransports(t *testing.T) {
 					if err != nil {
 						return
 					}
-					defer channel.Close()
+					defer func() { _ = channel.Close() }()
 					request, open := <-requests
 					if !open {
 						return
@@ -359,7 +359,7 @@ func startActionTestListener(t *testing.T, handle func(net.Conn)) (string, <-cha
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 		handle(conn)
 	}()

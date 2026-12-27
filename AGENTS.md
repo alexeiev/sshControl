@@ -26,7 +26,7 @@ O agente principal coordena a tarefa, mantém as decisões de arquitetura e inte
 | [`sc_reviewer`](.codex/agents/sc_reviewer.toml) | Revisão independente de contratos, diffs e riscos de regressão | `gpt-6.3-astra` · `high` |
 
 - Use a sessão principal para tarefas pontuais. Delegue frentes independentes aos perfis correspondentes, com até três subagentes em paralelo. Para localizar código ou triar uma falha simples, use o `explorer` com `gpt-6-luna` e esforço `low` quando o modelo estiver disponível.
-- Em mudanças que atravessam várias áreas, registre os contratos compartilhados, as dependências e o critério de aceite em [`tasks/`](tasks/). Defina a interface comum antes de distribuir alterações de implementação.
+- Em mudanças que atravessam várias áreas, registre os contratos compartilhados, as dependências e o critério de aceite no diretório local `tasks/`. Defina a interface comum antes de distribuir alterações de implementação.
 - Atribua a cada agente o objetivo, os arquivos sob sua responsabilidade e as verificações esperadas. Isole edições paralelas em worktrees temporárias e deixe a integração de arquivos compartilhados, como `main.go`, com o agente principal.
 - Antes de integrar mudanças que afetem conexões, credenciais, execução remota ou interfaces públicas, solicite revisão independente. Cada agente devolve os arquivos alterados ou revisados, as verificações realizadas e os pontos pendentes.
 
