@@ -472,7 +472,7 @@ O sshControl automatiza a instalação de chaves públicas SSH nos servidores re
 1. **Validação**: Ao conectar, verifica se os arquivos `.pub` existem para as chaves privadas do usuário em uso (apenas o usuário efetivo da conexão)
 2. **Após autenticar**: Em toda conexão bem-sucedida (senha, chave ou agent), automaticamente:
    - Lê os arquivos `.pub` de **todas** as chaves configuradas para o usuário
-   - Verifica via SFTP se cada chave já existe no `~/.ssh/authorized_keys` do servidor
+   - Compara via SFTP o material público das chaves do `~/.ssh/authorized_keys`, preservando as opções e os comentários das entradas já registradas
    - Adiciona apenas as chaves ausentes, sem executar comandos no shell remoto
 3. **Próximas Conexões**: Autentica automaticamente via chave SSH (sem senha)
 
