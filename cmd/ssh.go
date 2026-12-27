@@ -549,6 +549,38 @@ func readConfiguredPublicKeys(sshKeys []string, debugLog func(string, ...interfa
 	return pubKeys
 }
 
+// missingAuthorizedKeys compara o material público e mantém a linha local de cada chave ausente.
+func missingAuthorizedKeys(existing []byte, configured []string) []string {
+	known := make(map[string]struct{})
+	for len(existing) > 0 {
+		key, _, _, rest, err := ssh.ParseAuthorizedKey(existing)
+		if err != nil {
+			break
+		}
+		known[string(key.Marshal())] = struct{}{}
+		existing = rest
+	}
+
+	var missing []string
+	for _, line := range configured {
+		// Cada arquivo .pub deve fornecer uma única entrada de chave pública.
+		if strings.ContainsAny(line, "\r\n") {
+			continue
+		}
+		key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+		if err != nil {
+			continue
+		}
+		identity := string(key.Marshal())
+		if _, exists := known[identity]; exists {
+			continue
+		}
+		known[identity] = struct{}{}
+		missing = append(missing, line)
+	}
+	return missing
+}
+
 // installPublicKeyIfNeeded instala a chave pública no servidor remoto se ainda não estiver presente
 func (s *SSHConnection) installPublicKeyIfNeeded(client *ssh.Client) error {
 	// Se não há chave SSH configurada, não faz nada
@@ -585,35 +617,22 @@ func (s *SSHConnection) installPublicKeyIfNeeded(client *ssh.Client) error {
 		s.debugLog("Não foi possível ajustar permissão de %s: %v", sshDir, err)
 	}
 
-	existingKeys := make(map[string]struct{})
+	var existing []byte
 	if remoteFile, err := sftpClient.Open(authorizedKeysPath); err == nil {
 		defer remoteFile.Close()
 
-		content, readErr := io.ReadAll(remoteFile)
+		var readErr error
+		existing, readErr = io.ReadAll(remoteFile)
 		if readErr != nil {
 			return fmt.Errorf("erro ao ler authorized_keys remoto: %w", readErr)
-		}
-
-		for _, line := range strings.Split(string(content), "\n") {
-			line = strings.TrimSpace(line)
-			if line != "" {
-				existingKeys[line] = struct{}{}
-			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("erro ao abrir authorized_keys remoto: %w", err)
 	}
 
-	var missingKeys []string
-	for _, pubKey := range pubKeys {
-		if _, exists := existingKeys[pubKey]; exists {
-			continue
-		}
-		missingKeys = append(missingKeys, pubKey)
-	}
-
+	missingKeys := missingAuthorizedKeys(existing, pubKeys)
 	if len(missingKeys) == 0 {
-		s.debugLog("Todas as chaves públicas configuradas já estão instaladas no servidor")
+		s.debugLog("Nenhuma chave pública válida precisa ser instalada no servidor")
 		return nil
 	}
 
@@ -624,16 +643,25 @@ func (s *SSHConnection) installPublicKeyIfNeeded(client *ssh.Client) error {
 	}
 	defer remoteFile.Close()
 
-	if len(existingKeys) > 0 {
-		if _, err := remoteFile.Write([]byte("\n")); err != nil {
-			return fmt.Errorf("erro ao preparar separador em authorized_keys: %w", err)
-		}
+	// Alguns servidores SFTP usam o deslocamento enviado mesmo com O_APPEND.
+	offset, err := remoteFile.Seek(0, io.SeekEnd)
+	if err != nil {
+		return fmt.Errorf("erro ao localizar o fim de authorized_keys: %w", err)
+	}
+	if offset != int64(len(existing)) {
+		return errors.New("authorized_keys mudou durante a verificação de chaves públicas")
 	}
 
+	var added strings.Builder
+	if len(existing) > 0 && existing[len(existing)-1] != '\n' {
+		added.WriteByte('\n')
+	}
 	for _, pubKey := range missingKeys {
-		if _, err := remoteFile.Write([]byte(pubKey + "\n")); err != nil {
-			return fmt.Errorf("erro ao adicionar chave pública em authorized_keys: %w", err)
-		}
+		added.WriteString(pubKey)
+		added.WriteByte('\n')
+	}
+	if _, err := io.WriteString(remoteFile, added.String()); err != nil {
+		return fmt.Errorf("erro ao adicionar chaves públicas em authorized_keys: %w", err)
 	}
 
 	if err := sftpClient.Chmod(authorizedKeysPath, 0600); err != nil {

@@ -188,6 +188,27 @@ func TestRootDisplayFlags(t *testing.T) {
 	}
 }
 
+func TestPortForwardBindFlag(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "padrão", args: []string{"port-forward", "server", "8080:80"}, want: "127.0.0.1"},
+		{name: "IP explícito", args: []string{"port-forward", "--bind", "192.168.1.10", "server", "8080:80"}, want: "192.168.1.10"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := executeCLIForFlags(t, tt.args, func(c *cobra.Command, _ []string) {
+				if c != pfCmd || portForwardBind != tt.want {
+					t.Fatalf("comando %q com bind %q; esperado port-forward com %q", c.Name(), portForwardBind, tt.want)
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestUnsupportedSubcommandFlagsAreRejected(t *testing.T) {
 	for _, args := range [][]string{
 		{"--recursive", "cp", "up", "f", "server"},
@@ -197,6 +218,7 @@ func TestUnsupportedSubcommandFlagsAreRejected(t *testing.T) {
 		{"-s", "cp", "up", "f", "server"},
 		{"cp", "down", "-l", "server", "remote"},
 		{"port-forward", "-r", "server", "8080:80"},
+		{"tunnel", "--bind", "192.168.1.10", "-j1"},
 		{"tunnel", "-l", "-j1"},
 		{"tunnel", "status", "-u1"},
 		{"tunnel", "stop", "-v"},

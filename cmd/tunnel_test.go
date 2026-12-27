@@ -32,19 +32,54 @@ func TestTunnelStateDirIgnoresSCCONFIG(t *testing.T) {
 	}
 }
 
-// socks5Connect executa o lado cliente do SOCKS5 (sem autenticação, CONNECT por domínio)
-func socks5Connect(t *testing.T, conn net.Conn, host string, port int) byte {
+const testSocksPassword = "senha-do-proxy-de-teste"
+
+func socks5ClientMethod(t *testing.T, conn net.Conn, method byte) byte {
 	t.Helper()
 
-	if _, err := conn.Write([]byte{socks5Version, 1, socks5AuthNone}); err != nil {
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte{socks5Version, 1, method}); err != nil {
 		t.Fatalf("erro ao enviar saudação: %v", err)
 	}
 	greeting := make([]byte, 2)
 	if _, err := io.ReadFull(conn, greeting); err != nil {
 		t.Fatalf("erro ao ler resposta da saudação: %v", err)
 	}
-	if greeting[1] != socks5AuthNone {
-		t.Fatalf("método de autenticação = %d, want %d", greeting[1], socks5AuthNone)
+	if greeting[0] != socks5Version {
+		t.Fatalf("versão da resposta = %d, esperada %d", greeting[0], socks5Version)
+	}
+	return greeting[1]
+}
+
+func socks5ClientAuthentication(t *testing.T, conn net.Conn, username, password string) byte {
+	t.Helper()
+	req := []byte{socks5AuthVersion, byte(len(username))}
+	req = append(req, username...)
+	req = append(req, byte(len(password)))
+	req = append(req, password...)
+	if _, err := conn.Write(req); err != nil {
+		t.Fatalf("erro ao enviar credenciais: %v", err)
+	}
+	var reply [2]byte
+	if _, err := io.ReadFull(conn, reply[:]); err != nil {
+		t.Fatalf("erro ao ler resposta da autenticação: %v", err)
+	}
+	if reply[0] != socks5AuthVersion {
+		t.Fatalf("versão da autenticação = %d, esperada %d", reply[0], socks5AuthVersion)
+	}
+	return reply[1]
+}
+
+// socks5Connect autentica o cliente SOCKS5 e solicita CONNECT por domínio.
+func socks5Connect(t *testing.T, conn net.Conn, password, host string, port int) byte {
+	t.Helper()
+	if method := socks5ClientMethod(t, conn, socks5AuthUserPassword); method != socks5AuthUserPassword {
+		t.Fatalf("método de autenticação = %d, esperado %d", method, socks5AuthUserPassword)
+	}
+	if status := socks5ClientAuthentication(t, conn, socks5Username, password); status != socks5AuthSuccess {
+		t.Fatalf("resposta de autenticação = %d, esperado sucesso", status)
 	}
 
 	req := []byte{socks5Version, socks5CmdConnect, 0x00, socks5AtypDomain, byte(len(host))}
@@ -83,11 +118,11 @@ func TestSocks5HandshakeConnect(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		target, remote, err := socks5Handshake(server, dial)
+		target, remote, err := socks5Handshake(server, testSocksPassword, dial)
 		done <- result{target, remote, err}
 	}()
 
-	if rep := socks5Connect(t, client, "intranet.local", 8080); rep != socks5RepSuccess {
+	if rep := socks5Connect(t, client, testSocksPassword, "intranet.local", 8080); rep != socks5RepSuccess {
 		t.Fatalf("resposta SOCKS = %d, want sucesso", rep)
 	}
 
@@ -116,11 +151,11 @@ func TestSocks5HandshakeDialFailure(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := socks5Handshake(server, dial)
+		_, _, err := socks5Handshake(server, testSocksPassword, dial)
 		done <- err
 	}()
 
-	if rep := socks5Connect(t, client, "10.0.0.1", 22); rep != socks5RepGeneralFailure {
+	if rep := socks5Connect(t, client, testSocksPassword, "10.0.0.1", 22); rep != socks5RepGeneralFailure {
 		t.Fatalf("resposta SOCKS = %d, want falha geral", rep)
 	}
 	if err := <-done; err == nil {
@@ -128,28 +163,58 @@ func TestSocks5HandshakeDialFailure(t *testing.T) {
 	}
 }
 
-func TestSocks5HandshakeRejectsAuthRequired(t *testing.T) {
+func TestSocks5HandshakeRequiresAuthentication(t *testing.T) {
 	t.Parallel()
 
-	client, server := net.Pipe()
-	defer client.Close()
-	defer server.Close()
+	for _, tt := range []struct {
+		name        string
+		method      byte
+		credentials bool
+		username    string
+		password    string
+	}{
+		{name: "sem método de autenticação", method: 0x00},
+		{name: "usuário incorreto", method: socks5AuthUserPassword, credentials: true, username: "outro", password: testSocksPassword},
+		{name: "senha incorreta", method: socks5AuthUserPassword, credentials: true, username: socks5Username, password: "outra-senha"},
+		{name: "senha vazia", method: socks5AuthUserPassword, credentials: true, username: socks5Username},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client, server := net.Pipe()
+			defer func() { _ = client.Close() }()
+			defer func() { _ = server.Close() }()
 
-	done := make(chan error, 1)
-	go func() {
-		_, _, err := socks5Handshake(server, nil)
-		done <- err
-	}()
+			dialCalled := false
+			dial := func(network, address string) (net.Conn, error) {
+				dialCalled = true
+				return nil, errors.New("conexão inesperada")
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, _, err := socks5Handshake(server, testSocksPassword, dial)
+				done <- err
+			}()
 
-	// Cliente oferece apenas usuário/senha (0x02)
-	client.Write([]byte{socks5Version, 1, 0x02})
-	reply := make([]byte, 2)
-	io.ReadFull(client, reply)
-	if reply[1] != socks5AuthNoAcceptable {
-		t.Fatalf("resposta = %d, want %d", reply[1], socks5AuthNoAcceptable)
-	}
-	if err := <-done; err == nil {
-		t.Fatalf("socks5Handshake deveria retornar erro")
+			method := socks5ClientMethod(t, client, tt.method)
+			if tt.credentials {
+				if method != socks5AuthUserPassword {
+					t.Fatalf("método selecionado = %d, esperado usuário e senha", method)
+				}
+				if status := socks5ClientAuthentication(t, client, tt.username, tt.password); status != socks5AuthFailure {
+					t.Fatalf("resposta da autenticação = %d, esperado falha", status)
+				}
+			} else if method != socks5AuthNoAcceptable {
+				t.Fatalf("método selecionado = %d, esperado rejeição", method)
+			}
+
+			select {
+			case err := <-done:
+				if err == nil || dialCalled {
+					t.Fatalf("cliente sem autorização deveria ser recusado antes de conectar (err = %v, dial = %t)", err, dialCalled)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("proxy não encerrou o handshake recusado")
+			}
+		})
 	}
 }
 
@@ -230,8 +295,28 @@ func TestTunnelSessionEndToEnd(t *testing.T) {
 	sshConn.InteractivePasswordAllowed = false
 	session := NewTunnelSession(sshConn, "test-jump", freePort(t))
 
-	if err := session.open(); err != nil {
+	stateDir := t.TempDir()
+	proxyConfigPath, err := session.open(stateDir)
+	if err != nil {
 		t.Fatalf("open retornou erro: %v", err)
+	}
+	if filepath.Dir(proxyConfigPath) != stateDir {
+		t.Fatal("configuração SOCKS5 criada fora do diretório de estado")
+	}
+	info, err := os.Stat(proxyConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		t.Fatalf("modo da configuração SOCKS5 = %v, esperado arquivo privado", info.Mode())
+	}
+	contents, err := os.ReadFile(proxyConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "socks5-hostname = \"" + session.listener.Addr().String() + "\"\nproxy-user = \"" + socks5Username + ":" + session.socksPassword + "\"\n"
+	if string(contents) != want || session.socksPassword == "" {
+		t.Fatal("configuração SOCKS5 não corresponde à sessão ativa")
 	}
 	served := make(chan string, 1)
 	go func() {
@@ -244,7 +329,7 @@ func TestTunnelSessionEndToEnd(t *testing.T) {
 		t.Fatalf("erro ao conectar no proxy SOCKS5: %v", err)
 	}
 	echoPort := echo.Addr().(*net.TCPAddr).Port
-	if rep := socks5Connect(t, conn, "127.0.0.1", echoPort); rep != socks5RepSuccess {
+	if rep := socks5Connect(t, conn, session.socksPassword, "127.0.0.1", echoPort); rep != socks5RepSuccess {
 		t.Fatalf("resposta SOCKS = %d, want sucesso", rep)
 	}
 

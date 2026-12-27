@@ -330,6 +330,8 @@ sc cp up -l @web ./deploy.sh /opt/
 - `-P, --env-password`: Usa a senha da variável de ambiente `SCPW`
 - `-v, --verbose`: Modo debug (informações detalhadas da conexão)
 
+O envio recursivo de diretórios aceita apenas arquivos regulares e diretórios. Links simbólicos interrompem a cópia.
+
 As flags de conexão (`-u`, `-j`, `-a`, `-P`, `-v` e `-i`) podem ser usadas antes ou depois do subcomando SSH. As opções próprias de cópia ficam após `cp`: `sc cp -r up ...`; `-l` deve ficar após `up`: `sc cp up -l ...`.
 
 Em `cp up`, `cp down` e `port-forward`, um IP ou hostname sem `usuario@` mantém o usuário escolhido por `-u`, por `default_user` ou pelo primeiro usuário configurado. Quando o destino inclui `usuario@host`, esse usuário explícito tem prioridade. No `tunnel`, `-u` sobrepõe o usuário do jump host.
@@ -472,7 +474,7 @@ O sshControl automatiza a instalação de chaves públicas SSH nos servidores re
 1. **Validação**: Ao conectar, verifica se os arquivos `.pub` existem para as chaves privadas do usuário em uso (apenas o usuário efetivo da conexão)
 2. **Após autenticar**: Em toda conexão bem-sucedida (senha, chave ou agent), automaticamente:
    - Lê os arquivos `.pub` de **todas** as chaves configuradas para o usuário
-   - Verifica via SFTP se cada chave já existe no `~/.ssh/authorized_keys` do servidor
+   - Compara via SFTP o material público das chaves do `~/.ssh/authorized_keys`, preservando as opções e os comentários das entradas já registradas
    - Adiciona apenas as chaves ausentes, sem executar comandos no shell remoto
 3. **Próximas Conexões**: Autentica automaticamente via chave SSH (sem senha)
 
@@ -793,13 +795,16 @@ sc port-forward -u deploy app-server 9000:8080
 
 # Solicita senha antes de conectar
 sc port-forward -a webserver 8080:80
+
+# Autoriza conexões pela interface local com o endereço escolhido
+sc port-forward --bind 192.168.1.10 webserver 8080:80
 ```
 
 **Características**:
 
 - **Logs em tempo real**: Mostra cada conexão com origem e bytes enviados/recebidos
 - **Estatísticas da sessão**: Ao encerrar (Ctrl+C), exibe total de conexões e bytes
-- **Escuta em todas as interfaces** (`0.0.0.0`): outras máquinas da sua rede também podem usar a porta local
+- **Escuta apenas em `127.0.0.1` por padrão**: use `--bind <IP>` para escolher outro endereço de escuta, como o IP de uma interface de rede
 - **Suporte completo**: Jump hosts (`-j`), usuário específico (`-u`), senha (`-a` ou `-P`), debug (`-v`)
 
 **Exemplo de saída**:
@@ -807,7 +812,7 @@ sc port-forward -a webserver 8080:80
 ```
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 🚇 Port Forward Ativo
-   Local:  0.0.0.0:8080
+   Local:  127.0.0.1:8080
    Remoto: 127.0.0.1:80 (via 192.168.1.50)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -830,7 +835,7 @@ Pressione Ctrl+C para encerrar...
 
 ### Tunnel SOCKS5 (Proxy via Jump Host)
 
-O comando `sc tunnel` abre um tunnel SSH com um jump host e disponibiliza um proxy **SOCKS5** local. Com ele, o navegador (ou qualquer aplicação com suporte a SOCKS5) acessa a rede remota como se estivesse no jump host, similar ao `ssh -D`.
+O comando `sc tunnel` abre um tunnel SSH com um jump host e disponibiliza um proxy **SOCKS5** local. Use um cliente SOCKS5 com suporte a autenticação por usuário e senha para acessar a rede remota pelo jump host.
 
 **Sintaxe**:
 
@@ -879,11 +884,15 @@ config:
       local_port_socks: 4000   # opcional
 ```
 
-**Configurando o navegador**:
+**Configurando o cliente SOCKS5**
 
-- Proxy SOCKS5: `localhost` porta `4000` (ou a porta escolhida)
-- No Firefox, marque **"Proxy DNS ao usar SOCKS v5"** para que os nomes sejam resolvidos no jump host (permite acessar hosts internos pelo nome)
-- Teste via terminal: `curl --socks5-hostname localhost:4000 https://ifconfig.me`
+- Configure o proxy em `127.0.0.1` na porta `4000` (ou na porta escolhida).
+- Use o usuário `sc` e a senha no arquivo privado indicado ao abrir o tunnel, tanto em foreground quanto em background. O arquivo fica acessível ao usuário local e é removido quando o tunnel encerra normalmente.
+- Configure o cliente para resolver nomes pelo proxy, no jump host. Com curl, passe o caminho indicado na abertura do tunnel a `--config`.
+
+```bash
+curl --config /caminho/para/socks5-sessao.conf https://ifconfig.me
+```
 
 **Características**:
 
@@ -892,7 +901,7 @@ config:
 - **Escuta apenas em `127.0.0.1`**: o proxy não fica exposto para outras máquinas da rede
 - **Keepalive**: a conexão SSH é mantida ativa; se cair, o tunnel é encerrado e o `sc tunnel status` deixa de listá-lo
 - **Um tunnel por jump host**: tentar abrir outro no mesmo jump host informa o tunnel já ativo
-- **Autenticação**: em background não há prompt de senha; se a chave SSH não estiver instalada, use `-a` ou `-P`
+- **Autenticação SSH**: em background use uma chave SSH, `-a` ou `-P` para autenticar no jump host. A senha do proxy pertence apenas à sessão SOCKS5.
 
 **Rotas para alcançar o jump host**:
 

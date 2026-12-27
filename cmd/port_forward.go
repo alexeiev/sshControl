@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -14,8 +16,12 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// DefaultPortForwardBind é o endereço local padrão do encaminhamento.
+const DefaultPortForwardBind = "127.0.0.1"
+
 // PortForward representa uma configuração de port forwarding
 type PortForward struct {
+	LocalBind  string
 	LocalPort  int
 	RemoteHost string
 	RemotePort int
@@ -44,8 +50,29 @@ func NewPortForwardSession(sshConn *SSHConnection, forward PortForward) *PortFor
 	}
 }
 
+func (forward PortForward) localEndpoint() (network, address string, err error) {
+	bind := forward.LocalBind
+	if bind == "" {
+		bind = DefaultPortForwardBind
+	}
+	ip, err := netip.ParseAddr(bind)
+	if err != nil {
+		return "", "", fmt.Errorf("endereço IP de escuta inválido: %q", bind)
+	}
+	network = "tcp6"
+	if ip.Is4() {
+		network = "tcp4"
+	}
+	return network, net.JoinHostPort(ip.String(), strconv.Itoa(forward.LocalPort)), nil
+}
+
 // Start inicia o port forwarding
 func (pf *PortForwardSession) Start() error {
+	network, localAddr, err := pf.Forward.localEndpoint()
+	if err != nil {
+		return err
+	}
+
 	// Exibe informações de conexão
 	PrintOperationHeader(fmt.Sprintf("Encaminhando porta %d para %s:%d via %s@%s:%d", pf.Forward.LocalPort, pf.Forward.RemoteHost, pf.Forward.RemotePort, pf.SSHConn.User, pf.SSHConn.Host, pf.SSHConn.Port), pf.SSHConn.JumpHost)
 
@@ -67,9 +94,8 @@ func (pf *PortForwardSession) Start() error {
 	pf.SSHConn.debugLog("Conexão SSH estabelecida para port forward")
 
 	// Inicia listener local
-	localAddr := fmt.Sprintf("0.0.0.0:%d", pf.Forward.LocalPort)
 	pf.SSHConn.debugLog("Criando listener local em %s...", localAddr)
-	listener, err := net.Listen("tcp", localAddr)
+	listener, err := net.Listen(network, localAddr)
 	if err != nil {
 		client.Close()
 		return fmt.Errorf("erro ao escutar na porta local %d: %w", pf.Forward.LocalPort, err)
@@ -80,7 +106,7 @@ func (pf *PortForwardSession) Start() error {
 	// Exibe informações do tunnel
 	fmt.Println(outputSeparator)
 	fmt.Printf("🚇 Port Forward Ativo\n")
-	fmt.Printf("   Local:  0.0.0.0:%d\n", pf.Forward.LocalPort)
+	fmt.Printf("   Local:  %s\n", listener.Addr())
 	fmt.Printf("   Remoto: %s:%d (via %s)\n", pf.Forward.RemoteHost, pf.Forward.RemotePort, pf.SSHConn.Host)
 	fmt.Println(outputSeparator)
 	fmt.Println()
