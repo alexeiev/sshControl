@@ -12,6 +12,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - **Mudança incompatível em `SCCONFIG`**. A variável agora aponta para um diretório de perfil que contém `config.yaml`. Se o valor anterior terminava em `config.yaml`, selecione o diretório pai. Para um YAML com outro nome, copie-o como `config.yaml` em um diretório dedicado e indique esse diretório.
 - O primeiro comando que usa o inventário migra um `config.yaml` sem versão para `schema_version: 1`, adiciona `config.mcp.enabled: false` quando ausente e anuncia o caminho da cópia de segurança do original.
 
+## [1.2.2] - 2026-12-27
+
 ### Fixed
 
 - Restringe os downloads recursivos com `sc cp down -r` ao diretório escolhido, validando os nomes recebidos do servidor SFTP e bloqueando gravações fora do destino por links simbólicos.
@@ -389,7 +391,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Correção do bug que pedia senha múltiplas vezes para usuários sem chave SSH
 - Correção no tratamento de Jump Hosts com múltiplas máquinas e usuários diferentes
 
-[Unreleased]: https://github.com/alexeiev/sshControl/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/alexeiev/sshControl/compare/v1.2.2...HEAD
+[1.2.2]: https://github.com/alexeiev/sshControl/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/alexeiev/sshControl/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/alexeiev/sshControl/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/alexeiev/sshControl/compare/v1.0.0...v1.1.0
