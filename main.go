@@ -187,7 +187,7 @@ var cpUpCmd = &cobra.Command{
 
 Se o destino remoto não for especificado, usa o diretório home do usuário (~).
 Use -l para enviar para múltiplos hosts em paralelo.
-Use -r para copiar diretórios recursivamente.
+Use -r para copiar diretórios recursivamente. Links simbólicos interrompem o envio de diretórios.
 
 Ordem dos argumentos:
   - Host único:      sc cp up <arquivo_local> [destino_remoto] <host>

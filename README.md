@@ -330,6 +330,8 @@ sc cp up -l @web ./deploy.sh /opt/
 - `-P, --env-password`: Usa a senha da variável de ambiente `SCPW`
 - `-v, --verbose`: Modo debug (informações detalhadas da conexão)
 
+O envio recursivo de diretórios aceita apenas arquivos regulares e diretórios. Links simbólicos interrompem a cópia.
+
 As flags de conexão (`-u`, `-j`, `-a`, `-P`, `-v` e `-i`) podem ser usadas antes ou depois do subcomando SSH. As opções próprias de cópia ficam após `cp`: `sc cp -r up ...`; `-l` deve ficar após `up`: `sc cp up -l ...`.
 
 Em `cp up`, `cp down` e `port-forward`, um IP ou hostname sem `usuario@` mantém o usuário escolhido por `-u`, por `default_user` ou pelo primeiro usuário configurado. Quando o destino inclui `usuario@host`, esse usuário explícito tem prioridade. No `tunnel`, `-u` sobrepõe o usuário do jump host.

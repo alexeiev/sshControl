@@ -207,6 +207,79 @@ func TestFileTransferRecursiveAndMissingPaths(t *testing.T) {
 	}
 }
 
+func TestRecursiveUploadRejectsSymbolicLinks(t *testing.T) {
+	t.Parallel()
+	address, key, remoteRoot := startTestSFTPServer(t, "selected-user")
+	knownHosts := trustedTestHostKeys(t, map[string]ssh.PublicKey{address: key})
+	connection := transferTestConnection(t, address, knownHosts, nil)
+	user := config.User{Name: "selected-user"}
+	cfg := &config.ConfigFile{Config: config.Config{User: []config.User{user}}}
+
+	for _, test := range []struct {
+		name    string
+		subdir  string
+		inBatch bool
+	}{
+		{name: "na-raiz"},
+		{name: "no-subdiretorio-em-lote", subdir: "nested", inBatch: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := t.TempDir()
+			dir := filepath.Join(source, test.subdir)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "arquivo.txt"), []byte("conteúdo"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("arquivo.txt", filepath.Join(dir, "referencia.txt")); err != nil {
+				t.Fatal(err)
+			}
+			destination := filepath.Join(remoteRoot, test.name)
+			transfer := &FileTransfer{LocalPath: source, RemotePath: destination, Recursive: true,
+				QuietProgress: true, HostKeyOptions: HostKeyOptions{KnownHostsFile: knownHosts}}
+			const want = "upload recursivo aceita somente arquivos regulares e diretórios"
+			if test.inBatch {
+				results := transfer.UploadMultiple(cfg, []string{address}, &user, nil, "secret", false)
+				if len(results) != 1 || results[0].Success || !strings.Contains(results[0].Error, want) {
+					t.Fatalf("esperava recusa do link no upload em lote, obtive %+v", results)
+				}
+			} else if err := transfer.Upload(connection); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("esperava recusa do link no upload, obtive %v", err)
+			}
+			assertTransferContent(t, filepath.Join(destination, test.subdir, "arquivo.txt"), "conteúdo")
+			if _, err := os.Stat(filepath.Join(destination, test.subdir, "referencia.txt")); !os.IsNotExist(err) {
+				t.Fatalf("link simbólico não deve ser enviado, obtive %v", err)
+			}
+		})
+	}
+
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(t.TempDir(), alias); err != nil {
+		t.Fatal(err)
+	}
+	transfer := &FileTransfer{LocalPath: alias + string(filepath.Separator), RemotePath: remoteRoot, Recursive: true}
+	if err := transfer.Upload(connection); err == nil || !strings.Contains(err.Error(), "recusa link simbólico") {
+		t.Fatalf("esperava recusa de um link simbólico como origem, obtive %v", err)
+	}
+
+	t.Run("arquivo-avulso", func(t *testing.T) {
+		source := t.TempDir()
+		if err := os.WriteFile(filepath.Join(source, "arquivo.txt"), []byte("conteúdo avulso"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(source, "referencia.txt")
+		if err := os.Symlink("arquivo.txt", link); err != nil {
+			t.Fatal(err)
+		}
+		transfer := &FileTransfer{LocalPath: link, RemotePath: remoteRoot, Recursive: true, QuietProgress: true}
+		if err := transfer.Upload(connection); err != nil {
+			t.Fatal(err)
+		}
+		assertTransferContent(t, filepath.Join(remoteRoot, "referencia.txt"), "conteúdo avulso")
+	})
+}
+
 func TestFileTransferUploadMultiple(t *testing.T) {
 	first, firstKey, firstRoot := startTestSFTPServer(t, "selected-user")
 	second, secondKey, secondRoot := startTestSFTPServer(t, "selected-user")
