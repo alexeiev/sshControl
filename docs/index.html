@@ -491,8 +491,9 @@ export {https,http,ftp}_proxy=http://127.0.0.1:9999</pre>
                         <code>SCCONFIG</code> seleciona o diretório do perfil. Se a variável estiver ausente ou vazia,
                         o padrão é <code>~/.sshControl</code>. Cada perfil reúne <code>config.yaml</code>,
                         as definições YAML de actions em <code>mcp/</code> e os vínculos locais e estado em <code>mcp_roles/</code>.
-                        A opção <code>config.mcp.enabled</code> é <code>false</code> por padrão e está reservada
-                        para a implementação do servidor MCP.
+                        A opção <code>config.mcp.enabled</code> é <code>false</code> por padrão.
+                        Com a opção ativa, <code>sc mcp</code> publica via <code>stdio</code> as actions aprovadas
+                        com <code>sc action enable &lt;id&gt; --mcp</code> no mesmo perfil.
                     </p>
                     <p>
                         Passar um arquivo a <code>SCCONFIG</code> gera erro. Se o valor antigo apontava para

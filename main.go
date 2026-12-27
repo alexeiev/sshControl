@@ -257,6 +257,8 @@ CONFIGURAÇÃO
   sem schema_version, preservando uma cópia antes da gravação.
   As actions ficam em mcp/ e os vínculos locais em mcp_roles/.
   Use sc action validate <arquivo> para validar uma action sem carregar o perfil.
+  Com config.mcp.enabled: true, sc mcp expõe via stdio as actions aprovadas
+  com sc action enable <id> --mcp. O cliente MCP inicia esse comando.
   Os logs e o estado dos tunnels permanecem em ~/.sshControl/tunnels.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -519,6 +521,7 @@ func init() {
 	rootCmd.AddCommand(pfCmd)
 	rootCmd.AddCommand(tunnelCmd)
 	rootCmd.AddCommand(cmd.NewActionCommand())
+	rootCmd.AddCommand(cmd.NewMCPCommand(version))
 	tunnelCmd.AddCommand(tunnelStopCmd)
 	tunnelCmd.AddCommand(tunnelStatusCmd)
 	cpCmd.AddCommand(cpDownCmd)

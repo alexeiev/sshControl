@@ -85,7 +85,7 @@ SCCONFIG=/diretorio-local/producao sc -s
 unset SCCONFIG
 ```
 
-O perfil contém o inventário em `config.yaml`, as definições YAML de actions em `mcp/` e os vínculos locais e estado em `mcp_roles/`. A opção `config.mcp.enabled` é `false` por padrão e está reservada para a implementação do servidor MCP.
+O perfil contém o inventário em `config.yaml`, as definições YAML de actions em `mcp/` e os vínculos locais e estado em `mcp_roles/`. A opção `config.mcp.enabled` é `false` por padrão.
 
 Passar um arquivo a `SCCONFIG` gera erro. Se o valor antigo apontava para um `config.yaml`, indique o diretório pai. Para um YAML com outro nome, copie-o como `config.yaml` em um diretório dedicado e selecione esse diretório.
 
@@ -112,6 +112,17 @@ sc action disable linux.health
 A aprovação é interativa e vale para a revisão, os alvos e o vínculo exibidos. O modo SSH de actions usa chaves privadas configuradas e exige a identidade do destino e do bastion em `known_hosts`. Caminhos relativos de chaves nas actions são resolvidos a partir do diretório do perfil. A execução da CLI tem aprovação própria e funciona quando `config.mcp.enabled` está desligado.
 
 Use `sc action validate <arquivo> --sample <saida> --param nome=valor` para conferir a interpretação de uma saída offline. O comando `run` aceita os mesmos parâmetros declarados e usa código de saída `1` quando há resultado parcial ou falha. `--json` preserva o estado e o código remoto por host.
+
+### Actions via MCP
+
+Defina `config.mcp.enabled: true` no `config.yaml` do perfil e aprove cada action que deseja publicar. Em um terminal, revise os alvos e confirme a aprovação.
+
+```bash
+SCCONFIG=/caminho/do/perfil sc action enable linux.health --mcp
+codex mcp add sshcontrol --env SCCONFIG=/caminho/do/perfil -- /caminho/do/sc mcp
+```
+
+O cliente inicia `sc mcp` como subprocesso e se comunica por `stdio`. Cada action aprovada aparece como uma ferramenta, por exemplo `sc.linux.health`. Novas aprovações e revisões ficam disponíveis após reconectar. A revogação de uma action, a alteração do vínculo ou o desligamento do MCP no perfil bloqueiam novas chamadas, inclusive a partir de uma listagem em cache.
 
 ### Exemplo de Configuração
 
