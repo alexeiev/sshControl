@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-27
+
 ### Fixed
 
 - Restringe os downloads recursivos com `sc cp down -r` ao diretório escolhido, validando os nomes recebidos do servidor SFTP e bloqueando gravações fora do destino por links simbólicos.
@@ -384,7 +386,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Correção do bug que pedia senha múltiplas vezes para usuários sem chave SSH
 - Correção no tratamento de Jump Hosts com múltiplas máquinas e usuários diferentes
 
-[Unreleased]: https://github.com/alexeiev/sshControl/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/alexeiev/sshControl/compare/v1.2.2...HEAD
+[1.2.2]: https://github.com/alexeiev/sshControl/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/alexeiev/sshControl/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/alexeiev/sshControl/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/alexeiev/sshControl/compare/v1.0.0...v1.1.0
