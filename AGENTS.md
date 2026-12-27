@@ -46,9 +46,9 @@ O agente principal coordena a tarefa, mantém as decisões de arquitetura e inte
 
 ### Configuracao
 
-- [`config/init.go`](config/init.go): cria o arquivo de configuracao na primeira execucao e dispara migracao automatica. `SCCONFIG` seleciona um caminho alternativo a `~/.sshControl/config.yaml`.
+- [`config/init.go`](config/init.go): prepara `config.yaml`, `mcp/` e `mcp_roles/` na primeira execucao. `SCCONFIG` seleciona um diretorio de perfil alternativo a `~/.sshControl/`.
 - [`config/config.go`](config/config.go): structs YAML, resolucao de usuario efetivo, hosts, tags, jump hosts, expansao de `~/` e persistencia do arquivo.
-- [`config/migrate.go`](config/migrate.go): adiciona chaves novas ao YAML do usuario sem sobrescrever valores existentes.
+- [`config/migrate.go`](config/migrate.go): valida `schema_version` e migra perfis legados com backup.
 
 Regras relevantes:
 

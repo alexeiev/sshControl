@@ -22,7 +22,7 @@ Gerenciador de conexões SSH escrito em Go com interface interativa (TUI) e modo
 - 🔒 **Controle de Senha**: Flag `-a` para solicitar senha antecipadamente e `-P` para ler a senha da variável `SCPW` (ideal para automações e CI/CD)
 - 🔢 **Seleção por Índice**: Usuários (`-u`) e jump hosts (`-j`) podem ser escolhidos pelo nome ou pelo índice exibido em `sc -s`
 - 📝 **Auto-Criação de Hosts**: Salva automaticamente hosts não cadastrados no config.yaml
-- 🧩 **Migração Automática do Config**: Novas chaves do template são adicionadas ao seu `config.yaml` sem alterar o que já existe
+- 🧩 **Migração Automática do Config**: Atualiza o `config.yaml` sem versão para a v1 e guarda uma cópia do original
 - 📁 **Cópia de Arquivos**: Transferência de arquivos via SFTP com suporte a múltiplos hosts
 - 🚇 **Port Forward**: Encaminhe portas locais para remotas via túnel SSH (similar ao kubectl port-forward)
 - 🧦 **Tunnel SOCKS5**: Proxy SOCKS5 local via jump host para navegar pela rede remota (similar ao `ssh -D`)
@@ -72,35 +72,40 @@ make build
 
 ## Configuração
 
-Na primeira execução, o sshControl cria automaticamente o arquivo de configuração em `~/.sshControl/config.yaml`.
-
-Para manter configurações separadas, defina `SCCONFIG` com o caminho do arquivo desejado:
+O `SCCONFIG` seleciona o diretório do perfil. Quando a variável está ausente ou vazia, o sshControl usa `~/.sshControl`. Caminhos relativos e caminhos iniciados por `~/` também são aceitos.
 
 ```bash
-export SCCONFIG=/diretorio-local/config.yaml
+export SCCONFIG=/diretorio-local/teste
 sc -s
 
-# Ou selecione um arquivo apenas para uma execução:
-SCCONFIG=/diretorio-local/producao.yaml sc -s
+# Selecione um perfil apenas para esta execução
+SCCONFIG=/diretorio-local/producao sc -s
 
-# Volte ao arquivo padrão:
+# Volte ao perfil padrão
 unset SCCONFIG
 ```
 
-Quando `SCCONFIG` está definida e não está vazia, o arquivo indicado tem prioridade nos comandos que usam o inventário. Se a variável estiver ausente ou vazia, o caminho padrão é usado. Caminhos relativos e caminhos iniciados por `~/` também são aceitos.
+O perfil contém o inventário em `config.yaml`, as definições YAML de actions em `mcp/` e os vínculos locais e estado em `mcp_roles/`. A opção `config.mcp.enabled` é `false` por padrão e está reservada para a implementação do servidor MCP.
 
-Se o arquivo escolhido não existir, seus diretórios e um template serão criados automaticamente. A migração de configuração e o salvamento de hosts com `auto_create` também usam esse arquivo. Erros ao acessar o caminho informado são exibidos sem recorrer ao arquivo padrão.
+Passar um arquivo a `SCCONFIG` gera erro. Se o valor antigo apontava para um `config.yaml`, indique o diretório pai. Para um YAML com outro nome, copie-o como `config.yaml` em um diretório dedicado e selecione esse diretório.
 
-Os logs e o estado dos tunnels continuam em `~/.sshControl/tunnels`, independentemente de `SCCONFIG`.
+O primeiro comando que usa o inventário cria um `config.yaml` quando necessário. Se o arquivo existente não tiver versão, o comando adiciona `schema_version: 1` na raiz e `config.mcp.enabled: false` quando ausente, preservando os dados. O `sc` anuncia o caminho da cópia de segurança, `config.yaml.v0.bak` ou um nome com sufixo numérico se esse já existir.
+
+Para voltar a um binário anterior, guarde uma cópia do arquivo atual e restaure a cópia de segurança no caminho original. Na versão anterior, use `SCCONFIG` com o caminho do arquivo YAML.
+
+O `~/.ssh/known_hosts` e os logs e o estado dos túneis em `~/.sshControl/tunnels` são compartilhados entre perfis.
 
 Para verificar uma definição YAML de action offline, use `sc action validate <arquivo>`. Os campos aceitos estão no [JSON Schema da action v1](internal/actions/action-v1.schema.json).
 
 ### Exemplo de Configuração
 
 ```yaml
+schema_version: 1
 config:
   default_user: ubuntu
   auto_create: false          # Se true, salva hosts não cadastrados automaticamente
+  mcp:
+    enabled: false
   dir_cp_default: ~/sshControl  # Diretório padrão para downloads via 'sc cp down'
   proxy: "192.168.0.1:3128"  # IP:PORT do proxy HTTP/HTTPS/FTP na máquina local
   proxy_port: 9999            # Porta local no host remoto para acessar o proxy
@@ -156,8 +161,6 @@ hosts:
       - web
       - staging
 ```
-
-> **Migração automática**: ao iniciar, o sshControl compara o seu `config.yaml` com o template da versão instalada e adiciona as chaves que estiverem faltando (ex.: `local_port_socks` e `routes` em jump hosts antigos), com os valores padrão e comentários do template. Seus dados nunca são removidos ou sobrescritos.
 
 ## Uso
 
@@ -365,7 +368,7 @@ As cópias na CLI exibem os resultados ao terminar, sem linhas de progresso inte
 
 ### Verificação das chaves dos servidores SSH
 
-O sshControl valida a identidade dos servidores e dos jump hosts usando `~/.ssh/known_hosts`, no formato OpenSSH. Esse arquivo é compartilhado com o SSH convencional e permanece no mesmo caminho quando `SCCONFIG` aponta para outro YAML.
+O sshControl valida a identidade dos servidores e dos jump hosts usando `~/.ssh/known_hosts`, no formato OpenSSH. Esse arquivo é compartilhado com o SSH convencional e permanece no mesmo caminho quando `SCCONFIG` seleciona outro perfil.
 
 Na negociação da chave, prioriza os algoritmos já cadastrados para aquele host. Para servidores novos, prefere Ed25519, com alternativas ECDSA e RSA/SHA-2 quando necessário, seguindo a preferência do OpenSSH entre os algoritmos suportados. Assim, entradas Ed25519 criadas pelo OpenSSH e entradas ECDSA já salvas pelo `sc` continuam válidas. A escolha é independente para o destino e para o jump host.
 

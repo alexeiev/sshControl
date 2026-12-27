@@ -38,8 +38,8 @@
     <!-- ============================== HERO ============================== -->
     <section class="hero">
         <div>
-            <a class="release-note" href="https://github.com/alexeiev/sshControl/releases/tag/v1.1.0">
-                <span class="tag">v1.1.0</span> Um config para cada ambiente com SCCONFIG
+            <a class="release-note" href="#config">
+                <span class="tag">SCCONFIG</span> Um perfil para cada ambiente
             </a>
             <h1>Seus servidores, a um <span class="sc">sc</span> de distância.</h1>
             <p class="lede">
@@ -183,6 +183,7 @@ Erro: erro ao conectar: i/o timeout
                     </p>
                 </div>
 <pre class="snip yaml"><span class="c"># ~/.sshControl/config.yaml</span>
+<span class="k">schema_version:</span> <span class="n">1</span>
 <span class="k">hosts:</span>
   - <span class="k">name:</span> <span class="s">webserver01</span>
     <span class="k">host:</span> <span class="s">10.10.0.200</span>
@@ -438,24 +439,29 @@ export {https,http,ftp}_proxy=http://127.0.0.1:9999</pre>
 
     <!-- ========================== CONFIGURAÇÃO ========================== -->
     <section class="man" id="config">
-        <div class="man-head"><h2>Configuração<small>Padrão: ~/.sshControl/config.yaml</small></h2></div>
+        <div class="man-head"><h2>Configuração<small>Perfil padrão: ~/.sshControl</small></h2></div>
         <div class="man-body">
             <div class="pair">
                 <div class="intro">
-                    <h3>Um arquivo YAML que se atualiza sozinho.</h3>
+                    <h3>Configuração versionada.</h3>
                     <p>
-                        Se o arquivo escolhido não existir, o <code>sc</code> cria seus diretórios e um template comentado. A cada nova versão,
-                        as chaves que faltam no seu config são adicionadas com os valores padrão e comentários,
-                        sem mexer no que já existe.
+                        O primeiro comando que usa o inventário cria <code>config.yaml</code> se necessário.
+                        Se o arquivo existir sem versão, o comando preserva os dados e adiciona
+                        <code>schema_version: 1</code> na raiz e <code>config.mcp.enabled: false</code> quando ausente.
+                        O <code>sc</code> anuncia a cópia de segurança <code>config.yaml.v0.bak</code>,
+                        com sufixo numérico se o nome já estiver em uso.
                     </p>
                     <p>
                         O <code>sc update</code> busca a última release no GitHub, mostra as novidades e
                         substitui o binário, guardando um backup do anterior.
                     </p>
                 </div>
-<pre class="snip yaml"><span class="k">config:</span>
+<pre class="snip yaml"><span class="k">schema_version:</span> <span class="n">1</span>
+<span class="k">config:</span>
   <span class="k">default_user:</span> <span class="s">ubuntu</span>
   <span class="k">auto_create:</span> <span class="n">false</span>
+  <span class="k">mcp:</span>
+    <span class="k">enabled:</span> <span class="n">false</span>
   <span class="k">dir_cp_default:</span> <span class="s">~/sshControl</span>
   <span class="k">proxy:</span> <span class="s">"192.168.0.1:3128"</span>
   <span class="k">proxy_port:</span> <span class="n">9999</span>
@@ -480,29 +486,33 @@ export {https,http,ftp}_proxy=http://127.0.0.1:9999</pre>
             </div>
             <div class="pair">
                 <div class="intro">
-                    <h3>Um config para cada ambiente.</h3>
+                    <h3>Um perfil para cada ambiente.</h3>
                     <p>
-                        Defina <code>SCCONFIG</code> para escolher outro arquivo YAML em todos os comandos.
-                        Se a variável estiver ausente ou vazia, o <code>sc</code> usa <code>~/.sshControl/config.yaml</code>.
-                        Caminhos relativos e iniciados por <code>~/</code> também são aceitos.
+                        <code>SCCONFIG</code> seleciona o diretório do perfil. Se a variável estiver ausente ou vazia,
+                        o padrão é <code>~/.sshControl</code>. Cada perfil reúne <code>config.yaml</code>,
+                        as definições YAML de actions em <code>mcp/</code> e os vínculos locais e estado em <code>mcp_roles/</code>.
+                        A opção <code>config.mcp.enabled</code> é <code>false</code> por padrão e está reservada
+                        para a implementação do servidor MCP.
                     </p>
                     <p>
-                        A migração e o salvamento de hosts com <code>auto_create</code> usam o arquivo escolhido.
-                        Erros ao acessar o caminho informado são exibidos sem recorrer ao config padrão.
+                        Passar um arquivo a <code>SCCONFIG</code> gera erro. Se o valor antigo apontava para
+                        um <code>config.yaml</code>, indique o diretório pai. Para um YAML com outro nome, copie-o como
+                        <code>config.yaml</code> em um diretório dedicado e selecione esse diretório.
                     </p>
                     <p>
-                        Os logs e o estado dos tunnels continuam em <code>~/.sshControl/tunnels</code>,
-                        independentemente de <code>SCCONFIG</code>.
+                        O <code>~/.ssh/known_hosts</code> e os logs e o estado dos túneis em
+                        <code>~/.sshControl/tunnels</code> são compartilhados entre perfis.
+                        Use <code>sc action validate &lt;arquivo&gt;</code> para validar uma action offline.
                     </p>
                 </div>
-<pre class="snip"><span class="c"># Use outro arquivo nas próximas execuções</span>
-<span class="p">$ </span>export SCCONFIG=/diretorio-local/config.yaml
+<pre class="snip"><span class="c"># Use outro perfil nas próximas execuções</span>
+<span class="p">$ </span>export SCCONFIG=/diretorio-local/teste
 <span class="p">$ </span>sc -s
 
-<span class="c"># Escolha um arquivo só para este comando</span>
-<span class="p">$ </span>SCCONFIG=/diretorio-local/producao.yaml sc -s
+<span class="c"># Escolha um perfil só para este comando</span>
+<span class="p">$ </span>SCCONFIG=/diretorio-local/producao sc -s
 
-<span class="c"># Volte ao arquivo padrão</span>
+<span class="c"># Volte ao perfil padrão</span>
 <span class="p">$ </span>unset SCCONFIG</pre>
             </div>
         </div>
@@ -531,7 +541,7 @@ export {https,http,ftp}_proxy=http://127.0.0.1:9999</pre>
                         <tr><td>-v, --verbose</td><td>Modo debug (no <code>tunnel</code>, roda em foreground)</td></tr>
                         <tr><td>-V, --version</td><td>Versão, data do build e commit</td></tr>
                         <tr class="ref-group"><td colspan="2">Variáveis de ambiente</td></tr>
-                        <tr><td>SCCONFIG <span>&lt;caminho&gt;</span></td><td>Arquivo YAML prioritário; ausente ou vazia, usa <code>~/.sshControl/config.yaml</code></td></tr>
+                        <tr><td>SCCONFIG <span>&lt;diretório&gt;</span></td><td>Diretório do perfil. O padrão é <code>~/.sshControl</code>.</td></tr>
                         <tr class="ref-group"><td colspan="2">Subcomandos</td></tr>
                         <tr><td>sc tunnel <span>-j &lt;jump&gt;</span></td><td>Proxy SOCKS5 local via jump host (<code>status</code>, <code>stop</code>)</td></tr>
                         <tr><td>sc port-forward <span>&lt;host&gt; L:R</span></td><td>Encaminha uma porta local para uma porta remota</td></tr>

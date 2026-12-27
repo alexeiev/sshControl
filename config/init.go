@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Constantes do sistema
@@ -13,11 +14,17 @@ const (
 
 	// ConfigFileName é o nome do arquivo de configuração
 	ConfigFileName = "config.yaml"
+	// MCPDirName e MCPRolesDirName separam actions de vínculos locais.
+	MCPDirName      = "mcp"
+	MCPRolesDirName = "mcp_roles"
 )
 
 // defaultConfigTemplate é o template do arquivo de configuração padrão
 const defaultConfigTemplate = `---
+schema_version: 1
 config:
+  mcp:
+    enabled: false
   default_user: ubuntu
   auto_create: false            # Se true, salva hosts não cadastrados automaticamente com tag "autocreated"
   dir_cp_default: ~/sshControl  # Diretório padrão para downloads via 'sc cp down'
@@ -62,58 +69,80 @@ hosts:
 ...
 `
 
-// InitializeConfigDir inicializa o diretório de configuração e retorna o caminho completo
+// InitializeConfigDir prepara o perfil e retorna o caminho de config.yaml.
 func InitializeConfigDir() (string, error) {
 	configFile, err := GetConfigPath()
 	if err != nil {
 		return "", err
 	}
 
-	// Caminho completo do diretório de configuração
 	configDir := filepath.Dir(configFile)
-
-	// Verifica se o diretório existe
-	if _, err := os.Stat(configDir); os.IsNotExist(err) {
-		// Cria o diretório
-		if err := os.MkdirAll(configDir, 0755); err != nil {
-			return "", fmt.Errorf("erro ao criar diretório %s: %w", configDir, err)
-		}
-		fmt.Printf("✓ Diretório criado: %s\n", configDir)
-	} else if err != nil {
-		return "", fmt.Errorf("erro ao acessar diretório %s: %w", configDir, err)
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		return "", fmt.Errorf("erro ao criar diretório %s: %w", configDir, err)
 	}
-
-	// Verifica se o arquivo de configuração existe
-	if _, err := os.Stat(configFile); os.IsNotExist(err) {
-		// Cria o arquivo com o template padrão
-		if err := os.WriteFile(configFile, []byte(defaultConfigTemplate), 0644); err != nil {
-			return "", fmt.Errorf("erro ao criar arquivo de configuração: %w", err)
-		}
-		fmt.Printf("✓ Arquivo de configuração criado: %s\n", configFile)
-		fmt.Println("✓ Configuração de exemplo criada. Edite o arquivo para adicionar seus hosts.")
-		fmt.Println()
-	} else if err != nil {
-		return "", fmt.Errorf("erro ao acessar arquivo de configuração %s: %w", configFile, err)
-	} else {
-		// Config já existe - verifica se há novas opções a serem adicionadas
-		if err := MigrateConfig(configFile); err != nil {
-			fmt.Fprintf(os.Stderr, "⚠️  Aviso: erro ao verificar atualizações do config: %v\n", err)
+	created, backup, err := prepareConfigFile(configFile, true)
+	if err != nil {
+		return "", fmt.Errorf("erro ao preparar %s: %w", configFile, err)
+	}
+	if created {
+		fmt.Printf("✓ Arquivo de configuração de exemplo criado: %s\n", configFile)
+	}
+	if backup != "" {
+		fmt.Printf("✓ Configuração migrada para a versão %d. Backup: %s\n", CurrentSchemaVersion, backup)
+	}
+	for _, name := range []string{MCPDirName, MCPRolesDirName} {
+		path := filepath.Join(configDir, name)
+		if err := os.MkdirAll(path, 0700); err != nil {
+			return "", fmt.Errorf("erro ao criar diretório %s: %w", path, err)
 		}
 	}
-
 	return configFile, nil
 }
 
-// GetConfigPath prioriza SCCONFIG; se ausente ou vazia, usa o caminho padrão.
-func GetConfigPath() (string, error) {
-	if configPath := os.Getenv("SCCONFIG"); configPath != "" {
-		return ExpandHomePath(configPath), nil
+// GetConfigDir resolve o diretório selecionado por SCCONFIG sem criar arquivos.
+func GetConfigDir() (string, error) {
+	dir := os.Getenv("SCCONFIG")
+	if dir == "" || dir == "~" || strings.HasPrefix(dir, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("erro ao obter diretório home: %w", err)
+		}
+		switch dir {
+		case "":
+			dir = filepath.Join(home, ConfigDirName)
+		case "~":
+			dir = home
+		default:
+			dir = filepath.Join(home, dir[2:])
+		}
 	}
-	homeDir, err := os.UserHomeDir()
+	dir, err := filepath.Abs(dir)
 	if err != nil {
-		return "", fmt.Errorf("erro ao obter diretório home: %w", err)
+		return "", fmt.Errorf("erro ao resolver diretório do perfil: %w", err)
 	}
-	return filepath.Join(homeDir, ConfigDirName, ConfigFileName), nil
+	info, err := os.Stat(dir)
+	if os.IsNotExist(err) {
+		return dir, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("erro ao acessar diretório do perfil %s: %w", dir, err)
+	}
+	if !info.IsDir() {
+		if filepath.Base(dir) == ConfigFileName {
+			return "", fmt.Errorf("SCCONFIG agora seleciona um diretório. Use SCCONFIG=%q", filepath.Dir(dir))
+		}
+		return "", fmt.Errorf("SCCONFIG agora seleciona um diretório. Copie %q como config.yaml no diretório do perfil e aponte SCCONFIG para ele", dir)
+	}
+	return filepath.EvalSymlinks(dir)
+}
+
+// GetConfigPath retorna o config.yaml do perfil selecionado.
+func GetConfigPath() (string, error) {
+	dir, err := GetConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, ConfigFileName), nil
 }
 
 // ConfigExists verifica se o arquivo de configuração existe
@@ -122,6 +151,6 @@ func ConfigExists() bool {
 	if err != nil {
 		return false
 	}
-	_, err = os.Stat(configPath)
-	return err == nil
+	info, err := os.Stat(configPath)
+	return err == nil && info.Mode().IsRegular()
 }

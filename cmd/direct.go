@@ -131,12 +131,12 @@ func Connect(cfg *config.ConfigFile, configPath string, hostArg string, selected
 
 	// Auto-criação do host após conexão bem-sucedida
 	if shouldAutoCreate {
-		autoCreateHost(cfg, configPath, hostArg, hostname, port)
+		autoCreateHost(configPath, hostArg, hostname, port)
 	}
 }
 
 // autoCreateHost adiciona um host não cadastrado ao arquivo de configuração
-func autoCreateHost(cfg *config.ConfigFile, configPath string, name string, hostname string, port int) {
+func autoCreateHost(configPath string, name string, hostname string, port int) {
 	newHost := config.Host{
 		Name: name,
 		Host: hostname,
@@ -144,10 +144,12 @@ func autoCreateHost(cfg *config.ConfigFile, configPath string, name string, host
 		Tags: []string{"autocreated"},
 	}
 
-	cfg.AddHost(newHost)
-
-	if err := cfg.SaveConfig(configPath); err != nil {
+	added, err := config.SaveDiscoveredHosts(configPath, []config.Host{newHost})
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "\n⚠️  Aviso: Não foi possível salvar o host no config.yaml: %v\n", err)
+		return
+	}
+	if len(added) == 0 {
 		return
 	}
 
