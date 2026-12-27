@@ -35,6 +35,9 @@ var (
 	// Flags do comando cp
 	cpRecursive bool
 
+	// Flag do comando port-forward
+	portForwardBind string
+
 	// Flag do comando tunnel
 	tunnelPort int
 )
@@ -95,7 +98,8 @@ var pfCmd = &cobra.Command{
 	Long: `Cria um túnel SSH para encaminhar conexões de uma porta local para uma porta remota.
 
 Similar ao comando 'kubectl port-forward' ou 'ssh -L', permite acessar serviços
-remotos através de uma porta local.
+remotos através de uma porta local. Escuta em 127.0.0.1 por padrão.
+Use --bind com um endereço IP para escolher a interface de escuta.
 
 O terminal permanece ativo mostrando logs das conexões até que Ctrl+C seja pressionado.`,
 	Example: `  # Encaminha porta local 8080 para porta remota 80
@@ -117,7 +121,8 @@ var tunnelCmd = &cobra.Command{
 	Use:   "tunnel -j <jump_host> [flags]",
 	Short: "Abre um tunnel SSH com proxy SOCKS5 local via jump host",
 	Long: `Abre um tunnel SSH com o jump host informado e disponibiliza um proxy SOCKS5
-local (padrão: localhost:4000) para ser usado no navegador ou em outras aplicações.
+local (padrão: localhost:4000) para clientes com autenticação por usuário e senha.
+Use o usuário sc e a senha de sessão exibida na abertura do tunnel.
 
 O tunnel roda em background. Use -v para rodar em foreground exibindo o tráfego.
 
@@ -390,6 +395,7 @@ PORT FORWARD (Túnel SSH)
   sc port-forward -j 1 db-prod 5433:5432   Via jump host
   sc port-forward -u deploy app 9000:8080  Com usuário específico
 
+  Por padrão escuta em 127.0.0.1. Use --bind <IP> para escolher outro endereço.
   O terminal permanece ativo mostrando logs das conexões.
   Pressione Ctrl+C para encerrar o túnel.
 
@@ -397,7 +403,9 @@ PORT FORWARD (Túnel SSH)
 
 TUNNEL SOCKS5 (Proxy via Jump Host)
   Abre um tunnel SSH com um jump host e disponibiliza um proxy SOCKS5 local
-  para o navegador (padrão: localhost:4000). Roda em background.
+  (padrão: localhost:4000). Roda em background. O cliente SOCKS5 precisa
+  oferecer autenticação por usuário e senha. Use o usuário sc e a senha
+  exibida no início de cada sessão.
 
   Sintaxe: sc tunnel -j <jump_host> [flags]
 
@@ -412,7 +420,7 @@ TUNNEL SOCKS5 (Proxy via Jump Host)
   sc tunnel stop                          Encerra todos os tunnels
 
   Porta local: --port > local_port_socks do jump host > 4000
-  O DNS é resolvido no jump host (use "SOCKS5 proxy DNS" no navegador).
+  Configure o cliente para resolver DNS pelo proxy, no jump host.
 
   Rotas: se o jump host só é alcançável por outro equipamento (ex: VPN em
   outra máquina), configure routes no jump host. As rotas são criadas (via
@@ -535,6 +543,7 @@ func init() {
 	cpUpCmd.Flags().BoolVarP(&multipleHosts, "list", "l", false, "Envia para múltiplos hosts em paralelo (aceita arquivo texto)")
 
 	// Flags do comando port-forward
+	pfCmd.Flags().StringVar(&portForwardBind, "bind", cmd.DefaultPortForwardBind, "Endereço IP local para escutar")
 	pfCmd.Flags().StringVarP(&username, "user", "u", "", "Usuário da configuração a ser usado (nome ou índice)")
 	pfCmd.Flags().StringVarP(&jumpHost, "jump", "j", "", "Jump host a usar (nome ou índice)")
 	pfCmd.Flags().BoolVarP(&askPassword, "ask-password", "a", false, "Solicita senha antes de tentar autenticação")
@@ -1259,6 +1268,7 @@ func runPortForward(cobraCmd *cobra.Command, args []string) {
 
 	// Cria sessão de port forward
 	pf := cmd.NewPortForwardSession(sshConn, cmd.PortForward{
+		LocalBind:  portForwardBind,
 		LocalPort:  localPort,
 		RemoteHost: "127.0.0.1",
 		RemotePort: remotePort,
