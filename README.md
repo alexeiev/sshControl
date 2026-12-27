@@ -126,6 +126,8 @@ O cliente inicia `sc mcp` como subprocesso e se comunica por `stdio`. Cada actio
 
 Ao abrir este repositório no Codex, use `$sshcontrol` para operar a CLI ou criar e validar actions YAML. A [skill sshcontrol](.agents/skills/sshcontrol/SKILL.md) inclui um exemplo OpenShift com definição portátil, vínculo local e amostra para testar o destaque de CPU offline.
 
+O [catálogo comunitário](catalog/README.md) reúne exemplos para Linux e OpenShift. Cada entrada inclui instruções de uso, vínculo de exemplo e uma amostra offline. O guia do catálogo descreve como contribuir com uma action criada no seu perfil.
+
 ### Exemplo de Configuração
 
 ```yaml

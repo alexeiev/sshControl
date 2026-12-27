@@ -1,0 +1,31 @@
+{
+  "action_id": "openshift.node_usage",
+  "status": "partial",
+  "results": [
+    {
+      "target": "amostra",
+      "status": "partial",
+      "duration_ms": 0,
+      "rows": [
+        {
+          "cpu_percent": 80,
+          "highlighted": false,
+          "node": "worker-a"
+        },
+        {
+          "cpu_percent": 81,
+          "highlighted": true,
+          "node": "worker-b"
+        },
+        {
+          "cpu_percent": null,
+          "highlighted": false,
+          "node": "worker-c"
+        }
+      ],
+      "warnings": [
+        "linha 4 contém dados ausentes"
+      ]
+    }
+  ]
+}

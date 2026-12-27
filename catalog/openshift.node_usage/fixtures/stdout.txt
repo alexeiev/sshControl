@@ -1,0 +1,4 @@
+NAME       CPU(cores)  CPU(%)     MEMORY(bytes)  MEMORY(%)
+worker-a   800m        80%        250Mi          10%
+worker-b   810m        81%        250Mi          10%
+worker-c   <unknown>   <unknown>  <unknown>      <unknown>
