@@ -127,8 +127,10 @@ func TestFileTransferUploadAndDownload(t *testing.T) {
 			address, key, remoteRoot := startTestSFTPServer(t, "selected-user")
 			keys := map[string]ssh.PublicKey{address: key}
 			var jumpHost *config.JumpHost
+			var jumpKeys []string
 			if viaJump {
-				jump, key := startTestSSHServer(t, "jump-user", "secret")
+				jump, key, jumpKeyPath := startTestJumpSSHServer(t, "jump-user")
+				jumpKeys = []string{jumpKeyPath}
 				keys[jump] = key
 				host, portText, err := net.SplitHostPort(jump)
 				if err != nil {
@@ -141,6 +143,7 @@ func TestFileTransferUploadAndDownload(t *testing.T) {
 				jumpHost = &config.JumpHost{Host: host, Port: port, User: "jump-user"}
 			}
 			connection := transferTestConnection(t, address, trustedTestHostKeys(t, keys), jumpHost)
+			connection.JumpHostSSHKeys = jumpKeys
 			for _, content := range []string{"arquivo de teste\n", ""} {
 				local := filepath.Join(t.TempDir(), "test.up")
 				if err := os.WriteFile(local, []byte(content), 0600); err != nil {

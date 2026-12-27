@@ -929,7 +929,8 @@ Ordem de tentativa de autenticação:
 | Modo | Sem `-a`/`-P` | Com `-a` | Com `-P` |
 |------|---------------|----------|----------|
 | Host único (`sc host`, `sc -c "..." host`) | Pedida no terminal se as chaves falharem | Pedida antes de conectar | Lida de `SCPW` |
-| Múltiplos hosts (`-l`) e `sc cp` | Nunca pedida: só chaves e agent | Pedida uma vez, usada em todos os hosts | Lida de `SCPW` |
+| `sc cp` para um host e `sc port-forward` | Pedida no terminal se as chaves falharem | Pedida antes de conectar | Lida de `SCPW` |
+| Múltiplos hosts (`-l`), incluindo `sc cp up -l` | Nunca pedida: só chaves e agent | Pedida uma vez, usada em todos os destinos | Lida de `SCPW` |
 | `sc tunnel` em background | Nunca pedida | Pedida antes de abrir o tunnel | Lida de `SCPW` |
 
 **Flag `-a` (`--ask-password`)**: solicita a senha antes de tentar conectar.
@@ -947,6 +948,8 @@ sc -P -c "uptime" webserver
 sc -P -c "df -h" -l @production
 sc cp up -P -l @web ./deploy.sh /opt/
 ```
+
+Quando `-j` seleciona um salto para chegar a outro servidor, `-a` e `-P` fornecem a senha do destino final. O salto usa suas próprias chaves e, quando a sessão permite prompts, pede uma senha separada se necessário. Em lote e com `-P`, configure chaves para autenticar no salto sem prompt. No `sc tunnel`, o jump host é o próprio destino e recebe a senha fornecida por `-a` ou `-P`.
 
 **Casos de Uso**:
 

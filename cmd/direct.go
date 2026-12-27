@@ -113,6 +113,7 @@ func Connect(cfg *config.ConfigFile, configPath string, hostArg string, selected
 		verbose,
 		hostKeys...,
 	)
+	sshConn.InteractivePasswordAllowed = !envPassword
 
 	// Decide se executa comando remoto ou inicia sessão interativa
 	if command != "" {
