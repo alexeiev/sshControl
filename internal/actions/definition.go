@@ -17,6 +17,7 @@ type Definition struct {
 	Description string               `yaml:"description"`
 	Examples    []string             `yaml:"examples"`
 	Target      string               `yaml:"target"`
+	Effect      string               `yaml:"effect,omitempty" json:"effect,omitempty"`
 	Timeout     string               `yaml:"timeout"`
 	Parameters  map[string]Parameter `yaml:"parameters"`
 	Command     []Argument           `yaml:"command"`

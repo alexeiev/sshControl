@@ -21,6 +21,7 @@ import (
 
 	"github.com/alexeiev/sshControl/config"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -421,12 +422,12 @@ func (t *TunnelSession) startDaemon(stateDir string, args []string) error {
 		return fmt.Errorf("erro ao localizar executável: %w", err)
 	}
 
-	logPath := tunnelLogPath(stateDir, name)
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	logFile, err := openTunnelLog(name)
 	if err != nil {
-		return fmt.Errorf("erro ao criar log %s: %w", logPath, err)
+		return err
 	}
 	defer logFile.Close()
+	logPath := logFile.Name()
 
 	readyR, readyW, err := os.Pipe()
 	if err != nil {
@@ -512,7 +513,7 @@ type TunnelInfo struct {
 	Port int
 }
 
-// TunnelStateDir retorna o diretório fixo de estado e logs, independente de SCCONFIG.
+// TunnelStateDir retorna o diretório fixo de estado, independente de SCCONFIG.
 func TunnelStateDir() (string, error) {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
@@ -529,8 +530,77 @@ func tunnelPidPath(stateDir, name string) string {
 	return tunnelFileBase(stateDir, name) + ".pid"
 }
 
-func tunnelLogPath(stateDir, name string) string {
-	return tunnelFileBase(stateDir, name) + ".log"
+// openTunnelLog abre o log no diretório fixo do usuário, independente de SCCONFIG.
+func openTunnelLog(name string) (*os.File, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("erro ao obter diretório home: %w", err)
+	}
+	// HOME seleciona a raiz. Os componentes abaixo dela não aceitam links.
+	const directoryFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC
+	dir, err := unix.Open(home, directoryFlags, 0)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao abrir diretório home %s: %w", home, err)
+	}
+	logDir := home
+	for _, component := range []string{config.ConfigDirName, "logs", "tunnels"} {
+		logDir = filepath.Join(logDir, component)
+		next, err := openTunnelLogDirectory(dir, component, directoryFlags|unix.O_NOFOLLOW)
+		_ = unix.Close(dir)
+		if err != nil {
+			return nil, fmt.Errorf("erro ao preparar diretório de log %s: %w", logDir, err)
+		}
+		dir = next
+	}
+	defer func() { _ = unix.Close(dir) }()
+
+	filename := tunnelNameSanitizer.ReplaceAllString(name, "_") + ".log"
+	path := filepath.Join(logDir, filename)
+	fd, err := unix.Openat(dir, filename, unix.O_WRONLY|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao abrir log %s: %w", path, err)
+	}
+	file := os.NewFile(uintptr(fd), path)
+	// Verifique o arquivo aberto antes de truncar o log da última execução.
+	var info unix.Stat_t
+	err = unix.Fstat(fd, &info)
+	if err == nil && (info.Mode&unix.S_IFMT != unix.S_IFREG || info.Uid != uint32(os.Geteuid()) ||
+		info.Mode&0077 != 0 || info.Nlink != 1) {
+		err = errors.New("o log deve ser um arquivo regular privado, sem links")
+	}
+	if err == nil {
+		err = file.Truncate(0)
+	}
+	if err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("erro ao preparar log %s: %w", path, err)
+	}
+	return file, nil
+}
+
+func openTunnelLogDirectory(parent int, name string, flags int) (int, error) {
+	if err := unix.Mkdirat(parent, name, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return -1, err
+	}
+	dir, err := unix.Openat(parent, name, flags, 0)
+	if err != nil {
+		return -1, err
+	}
+	forbidden := 0077
+	if name == config.ConfigDirName {
+		// Perfis antigos podem ter sido criados com 0755.
+		forbidden = 0022
+	}
+	var info unix.Stat_t
+	err = unix.Fstat(dir, &info)
+	if err == nil && (info.Uid != uint32(os.Geteuid()) || int(info.Mode)&forbidden != 0) {
+		err = errors.New("o diretório deve pertencer ao usuário e ter permissões privadas")
+	}
+	if err != nil {
+		_ = unix.Close(dir)
+		return -1, err
+	}
+	return dir, nil
 }
 
 // writeTunnelPidFile grava o arquivo de estado no formato "pid porta nome"

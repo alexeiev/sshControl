@@ -50,6 +50,10 @@ func ReadApprovals(profileDir string) (map[string]Approval, error) {
 	if err != nil {
 		return nil, err
 	}
+	return decodeApprovals(data, path)
+}
+
+func decodeApprovals(data []byte, path string) (map[string]Approval, error) {
 	if _, err := readYAMLMapping(bytes.NewReader(data)); err != nil {
 		return nil, fmt.Errorf("aprovações inválidas em %s: %w", path, err)
 	}

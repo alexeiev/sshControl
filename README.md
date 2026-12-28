@@ -93,40 +93,155 @@ O primeiro comando que usa o inventário cria um `config.yaml` quando necessári
 
 Para voltar a um binário anterior, guarde uma cópia do arquivo atual e restaure a cópia de segurança no caminho original. Na versão anterior, use `SCCONFIG` com o caminho do arquivo YAML.
 
-O `~/.ssh/known_hosts` e os logs e o estado dos túneis em `~/.sshControl/tunnels` são compartilhados entre perfis.
+O `~/.ssh/known_hosts`, o estado dos túneis em `~/.sshControl/tunnels/` e os logs dos túneis em `~/.sshControl/logs/tunnels/` são compartilhados entre perfis. Os logs MCP ficam em `logs/mcp/` dentro de cada perfil.
 
-Para verificar uma definição YAML de action offline, use `sc action validate <arquivo>`. Os campos aceitos estão no [JSON Schema da action v1](internal/actions/action-v1.schema.json).
+Para verificar uma definição YAML de action offline, use `sc ai action validate <arquivo>`. Os campos aceitos estão no [JSON Schema da action v1](internal/actions/action-v1.schema.json).
+
+### Menu de IA
+
+`sc ai` mostra os comandos para gerenciar actions (`action`), consultar o catálogo comunitário (`catalog`), operar o servidor MCP (`mcp`) e exportar a skill (`skill`). As formas `sc ia`, `sc action` e `sc mcp` continuam aceitas em scripts e configurações de clientes existentes. Para se conectar a um host com o alias `ai` ou `ia`, use `sc -- ai` ou `sc -- ia`.
+
+#### Instalar uma action do catálogo público
+
+```bash
+sc ai catalog
+sc ai catalog list
+sc ai catalog list --refresh
+sc ai catalog show linux.health
+sc ai catalog install linux.health
+sc ai catalog update linux.health
+```
+
+O catálogo informa a versão, o autor, o efeito e os requisitos da action. A instalação verifica os arquivos da publicação e grava a definição em `mcp/linux.health.yaml` no perfil escolhido por `SCCONFIG`. O SC recusa a instalação se o ID já existir no perfil. Adapte o vínculo de exemplo exibido para `mcp_roles/linux-fleet.yaml`, confira o plano com `sc ai action run linux.health --dry-run` e aprove com `sc ai action enable linux.health --mcp` se quiser disponibilizar a ferramenta ao agente. [Catálogo público e guia de contribuição](https://github.com/alexeiev/sshcontrol-mcp)
+
+Ao abrir o menu interativo com `sc`, o SC consulta a versão do catálogo em segundo plano. Quando a publicação muda, o SC valida o novo índice antes de atualizar o cache e avisa se houver IDs novos. O primeiro aviso informa quantas actions estão disponíveis.
+
+`sc ai catalog` abre o catálogo em um terminal, carrega a lista do cache e confere a publicação em segundo plano. Use `/` para buscar por grupo, action, autor ou estado. Os filtros podem ser combinados, como `grupo:linux estado:disponível` ou `grupo:openshift autor:@alexeiev`. Use `Enter` para ver a versão e os demais detalhes, ou `r` para consultar a publicação e reler o estado local. Nos detalhes, use `i` para iniciar a instalação e `s` para confirmar a definição exibida.
+
+O estado é **disponível** quando a action está ausente no perfil e **desatualizado** quando o YAML local difere da publicação, inclusive por personalização, ou quando há uma versão mais recente que a registrada. O estado **instalado** indica que o YAML coincide com o publicado e que o catálogo não oferece uma versão mais recente. A instalação preserva definições que já existem no perfil.
+
+Para atualizar uma action, abra os detalhes com `Enter` e leia as novidades da publicação. Use `u` e confirme com `s`. Também é possível usar `sc ai catalog update <id>` em um terminal e confirmar digitando `sim`. O YAML anterior fica em `mcp_backups/`, com um nome como `linux.health_v0.0.1.yaml` quando a versão é conhecida ou `linux.health_local.yaml` quando a cópia é personalizada ou anterior ao registro de versões.
+
+A atualização preserva o vínculo local. Confira os destinos com `sc ai action run <id> --dry-run`. Para voltar a usar a action no MCP, aprove a nova definição com `sc ai action enable <id> --mcp` e reconecte o cliente. `sc ai action disable <id>` revoga a aprovação e preserva o YAML.
+
+`sc ai catalog list` reutiliza o último índice válido por 24 horas e, se a origem estiver indisponível, exibe a cópia existente com um aviso. Use `sc ai catalog list --refresh` para consultar a publicação atual imediatamente. O índice fica no cache do usuário, compartilhado pelos perfis.
+
+No macOS, o arquivo fica em `~/Library/Caches/sshControl/catalog.json`. No Linux, fica em `$XDG_CACHE_HOME/sshControl/catalog.json` quando essa variável está definida, ou em `~/.cache/sshControl/catalog.json`.
 
 ### Actions no terminal
 
-Salve a definição em `mcp/<id>.yaml` e o vínculo em `mcp_roles/<target>.yaml` dentro do perfil. O `target` é o nome lógico declarado na action. O vínculo seleciona um alias com `host` ou hosts por interseção de `tags`, com `jump_host` e `values` opcionais.
+Salve a definição em `mcp/<id>.yaml` e o vínculo em `mcp_roles/<target>.yaml` dentro do perfil. O `target` é o nome lógico declarado na action. Escolha um seletor por vínculo. Use `host` para um alias, `hosts` para uma lista de aliases distintos e únicos no inventário ou `tags` para selecionar quem tem todas as tags informadas. `jump_host` e `values` são opcionais.
+
+Para retirar hosts dessa seleção, use o mapa opcional `exclude`. O SC exclui um candidato se ele tiver qualquer tag de `exclude.tags` ou se o alias dele estiver em `exclude.hosts`.
+
+```yaml
+tags: [prod]
+exclude:
+  tags: [ansible]
+  hosts: [dns, traefik, apache]
+```
+
+O dry-run e a revisão de aprovação mostram os hosts excluídos e seus motivos. No JSON da prévia, os alvos ficam em `targets` e as exclusões em `excluded_hosts`. Reaprove a action para aplicar os novos filtros.
 
 ```bash
-sc action list
-sc action run linux.health --dry-run
-sc action enable linux.health
-sc action run linux.health --json
-sc action disable linux.health
+sc ai action list
+sc ai action run linux.health --dry-run
+sc ai action enable linux.health
+sc ai action run linux.health --json
+sc ai action disable linux.health
 ```
 
 A aprovação é interativa e vale para a revisão, os alvos e o vínculo exibidos. O modo SSH de actions usa chaves privadas configuradas e exige a identidade do destino e do bastion em `known_hosts`. Caminhos relativos de chaves nas actions são resolvidos a partir do diretório do perfil. A execução da CLI tem aprovação própria e funciona quando `config.mcp.enabled` está desligado.
 
-Use `sc action validate <arquivo> --sample <saida> --param nome=valor` para conferir a interpretação de uma saída offline. O comando `run` aceita os mesmos parâmetros declarados e usa código de saída `1` quando há resultado parcial ou falha. `--json` preserva o estado e o código remoto por host.
+Use `sc ai action validate <arquivo> --sample <saida> --param nome=valor` para conferir a interpretação de uma saída offline. O comando `run` aceita os mesmos parâmetros declarados e usa código de saída `1` quando há resultado parcial ou falha. `--json` preserva o estado e o código remoto por host.
+
+#### Acesso da role e efeito da action
+
+Para selecionar hosts pelo nome e permitir apenas actions declaradas de leitura, configure o vínculo:
+
+```yaml
+hosts: [dns, traefik]
+access: read_only
+```
+
+Declare `effect: read` no YAML da action de consulta. Para uma action que altera o ambiente, declare `effect: write` e use um vínculo com `access: read_write`.
+
+| Acesso no vínculo | Actions aceitas |
+| --- | --- |
+| Omitido | Actions sem `effect` e actions com `effect: read`. |
+| `read_only` | Actions com `effect: read`. |
+| `read_write` | Actions com `effect: read` ou `effect: write`. |
+
+A CLI e o MCP verificam essa política antes do SSH. O dry-run e a aprovação exibem o efeito declarado e o acesso quando configurados. Editar o efeito muda a definição da action e exige reaprová-la e reconectar o MCP. Editar apenas o acesso ou a lista de hosts muda o vínculo. Depois da aprovação MCP, a próxima chamada usa o novo plano.
+
+O efeito é declarado no YAML e revisado na aprovação. Para impor a restrição também no destino, use uma identidade com as permissões necessárias às operações aprovadas. Em Linux, um perfil de leitura pode usar uma credencial dedicada a um comando forçado que só aceita as consultas autorizadas. Em OpenShift, use no vínculo um contexto cuja identidade tenha as permissões RBAC de leitura necessárias. [OpenSSH](https://man.openbsd.org/sshd.8#command=~2) · [Kubernetes RBAC](https://kubernetes.io/docs/reference/access-authn-authz/rbac/)
+
+#### Selecionar hosts em uma consulta
+
+Uma action com `effect: read` aceita um ou mais aliases exatos do plano aprovado. Se sua cópia de `linux.health` veio do catálogo com o efeito omitido, declare `effect: read` e reaprove a definição. Com o vínculo de leitura do exemplo acima, consulte apenas `dns`. Use `--host` uma vez por alias. A CLI mostra os alvos selecionados no dry-run.
+
+```bash
+sc ai action run linux.health --host dns --dry-run
+sc ai action run linux.health --host dns --json
+```
+
+O filtro vale para a chamada atual. Sem filtro, a action executa em todos os alvos do plano. Se algum alias solicitado estiver fora do plano, inclusive por uma exclusão da role, a chamada falha antes de conectar. Na execução real, a aprovação é conferida sobre o plano completo.
 
 ### Actions via MCP
 
 Defina `config.mcp.enabled: true` no `config.yaml` do perfil e aprove cada action que deseja publicar. Em um terminal, revise os alvos e confirme a aprovação.
 
 ```bash
-SCCONFIG=/caminho/do/perfil sc action enable linux.health --mcp
-codex mcp add sshcontrol --env SCCONFIG=/caminho/do/perfil -- /caminho/do/sc mcp
+SCCONFIG=/caminho/do/perfil sc ai action enable linux.health --mcp
+codex mcp add sshcontrol --env SCCONFIG=/caminho/do/perfil -- /caminho/do/sc ai mcp --instance codex-desktop
 ```
 
-O cliente inicia `sc mcp` como subprocesso e se comunica por `stdio`. Cada action aprovada aparece como uma ferramenta, por exemplo `sc.linux.health`. Novas aprovações e revisões ficam disponíveis após reconectar. A revogação de uma action, a alteração do vínculo ou o desligamento do MCP no perfil bloqueiam novas chamadas, inclusive a partir de uma listagem em cache.
+O cliente inicia `sc ai mcp` como subprocesso e se comunica por `stdio`. Cada action aprovada aparece como uma ferramenta, por exemplo `sc.linux.health`. Se mudar o vínculo de uma action já publicada, revise o novo plano com `sc ai action enable <id> --mcp`. Com o YAML da action intacto, a próxima chamada usa o vínculo reaprovado na mesma conexão.
 
-Ao abrir este repositório no Codex, use `$sshcontrol` para operar a CLI ou criar e validar actions YAML. A [skill sshcontrol](.agents/skills/sshcontrol/SKILL.md) inclui um exemplo OpenShift com definição portátil, vínculo local e amostra para testar o destaque de CPU offline.
+Para consultar apenas `dns` no exemplo anterior, o cliente passa `{"hosts":["dns"]}` à ferramenta. O campo é opcional e aceita uma lista de aliases distintos. Se o YAML da action já define um parâmetro inteiro chamado `hosts`, o filtro aparece como `_sc_hosts` no esquema MCP.
 
-O [catálogo comunitário](catalog/README.md) reúne exemplos para Linux e OpenShift. Cada entrada inclui instruções de uso, vínculo de exemplo e uma amostra offline. O guia do catálogo descreve como contribuir com uma action criada no seu perfil.
+Reconecte o cliente para descobrir actions novas ou definições YAML alteradas, inclusive mudanças no campo `command`. Um vínculo ainda sem aprovação para MCP, uma revogação ou o desligamento do MCP no perfil bloqueiam novas chamadas, inclusive a partir de uma listagem em cache.
+
+#### Diagnóstico e reconexão
+
+Configure o cliente para executar `/caminho/do/sc ai mcp start --instance codex-desktop`. A forma `sc ai mcp --instance codex-desktop` também funciona. No Codex Desktop, adicione cada argumento em um campo separado. O servidor em primeiro plano fica à espera do cliente via stdio.
+
+```bash
+sc ai mcp status --instance codex-desktop
+sc ai mcp logs --instance codex-desktop
+sc ai mcp logs --pid 12345
+sc ai mcp stop --pid 12345
+```
+
+Use o mesmo perfil que o cliente seleciona por `SCCONFIG`. O status mostra o PID, o rótulo, a versão, o build, o executável e se o cliente concluiu a negociação. O log por sessão fica em `logs/mcp/` no perfil e registra inicialização, consultas da lista de ferramentas, estados de execução e encerramento. Os registros permanecem disponíveis após a sessão fechar e omitem argumentos, credenciais e saídas remotas.
+
+Ao substituir o executável no disco, reconecte o MCP no cliente para carregar o novo build. O cliente abre cada conexão com um processo próprio. Se houver várias sessões com o mesmo rótulo, use o PID mostrado pelo status para encerrar somente a sessão escolhida. Sessões abertas com builds anteriores a estes comandos precisam ser reconectadas pelo cliente para aparecer no status.
+
+### Instalar a skill sshcontrol
+
+`sc ai skill` imprime um único `SKILL.md` com as instruções, referências e exemplos. Confira se o `sc --help` lista `ai` para confirmar a versão do binário no PATH. A exportação pode ser feita de qualquer diretório.
+
+**Codex**
+
+```bash
+skill_dir="$HOME/.agents/skills/sshcontrol"
+mkdir -p "$skill_dir" &&
+  skill_tmp="$(mktemp "$skill_dir/.sc-skill.XXXXXX")" &&
+  sc ai skill > "$skill_tmp" &&
+  mv -f "$skill_tmp" "$skill_dir/SKILL.md"
+```
+
+[Localização das skills do Codex](https://developers.openai.com/codex/skills)
+
+**Claude Code** (opcional)
+
+Use os mesmos comandos com `skill_dir="$HOME/.claude/skills/sshcontrol"`. [Skills no Claude Code](https://code.claude.com/docs/en/skills)
+
+No Codex, peça “$sshcontrol, crie o YAML de uma action que consulta uptime dos hosts Linux com a tag lab. Valide o YAML e mostre a prévia dos alvos.” No Claude Code, use `/sshcontrol` com o mesmo pedido. O agente pode preparar e validar a definição localmente e usar `sc ai action run <id> --dry-run --json` para mostrar o plano quando houver um vínculo no perfil. A execução remota depende de aprovação.
+
+A [skill deste repositório](.agents/skills/sshcontrol/SKILL.md) inclui um exemplo OpenShift com definição portátil, vínculo local e amostra para testar o destaque de CPU offline.
+
+Os [exemplos de referência deste repositório](catalog/README.md) incluem definições para Linux e OpenShift, com vínculos fictícios e amostras offline. Para contribuir com uma action criada no seu perfil, siga o guia do [catálogo público](https://github.com/alexeiev/sshcontrol-mcp#contribuir).
 
 ### Exemplo de Configuração
 
@@ -932,7 +1047,7 @@ curl --config /caminho/para/socks5-sessao.conf https://ifconfig.me
 
 **Características**:
 
-- **Background por padrão**: o comando retorna assim que o tunnel está aberto; o log fica em `~/.sshControl/tunnels/<jump>.log`
+- **Background por padrão**. O comando retorna assim que o tunnel está aberto. Novos logs ficam em `~/.sshControl/logs/tunnels/<jump>.log`. Logs históricos ficam onde foram gravados.
 - **Foreground com `-v`**: exibe cada conexão (origem → destino, bytes e duração) e estatísticas ao encerrar
 - **Escuta apenas em `127.0.0.1`**: o proxy não fica exposto para outras máquinas da rede
 - **Keepalive**: a conexão SSH é mantida ativa; se cair, o tunnel é encerrado e o `sc tunnel status` deixa de listá-lo
@@ -1197,6 +1312,14 @@ Este projeto é distribuído sob a licença GPL-3.0. Veja o arquivo [LICENSE](ht
 ## Contribuindo
 
 Contribuições são bem-vindas! O [guia de contribuição](CONTRIBUTING.md) descreve como compilar e testar o binário localmente e como abrir e atualizar PRs destinados à branch `dev`.
+
+### Contribuidores do catálogo
+
+Obrigado a quem publica actions para a comunidade do sshControl.
+
+| Autor | Actions publicadas |
+| --- | --- |
+| [@alexeiev](https://github.com/alexeiev) | [`linux.health`](https://github.com/alexeiev/sshcontrol-mcp/tree/main/catalog/linux.health), [`openshift.node_usage`](https://github.com/alexeiev/sshcontrol-mcp/tree/main/catalog/openshift.node_usage) |
 
 ## Changelog
 

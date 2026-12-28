@@ -7,10 +7,27 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+- Adiciona `sc ai catalog list`, `show` e `install` para consultar o catálogo público e instalar actions no perfil local.
+- A listagem do catálogo usa cache e aceita `--refresh`. O menu interativo verifica novidades em segundo plano.
+- O menu principal revalida a versão do catálogo ao abrir. `sc ai catalog` abre uma TUI com busca, inspeção e instalação confirmada.
+- Adiciona histórico por action e atualização confirmada no catálogo, com backup da definição local e nova aprovação.
+
+### Added
+
+- Adiciona o menu `sc ai` com os subcomandos `action`, `mcp` e `skill`. Os comandos `sc action` e `sc mcp` continuam disponíveis para automações existentes.
+- `sc ai skill` exporta um único `SKILL.md` com referências e exemplos para instalação no Codex ou no Claude Code.
+
 ### Changed
 
 - **Mudança incompatível em `SCCONFIG`**. A variável agora aponta para um diretório de perfil que contém `config.yaml`. Se o valor anterior terminava em `config.yaml`, selecione o diretório pai. Para um YAML com outro nome, copie-o como `config.yaml` em um diretório dedicado e indique esse diretório.
 - O primeiro comando que usa o inventário migra um `config.yaml` sem versão para `schema_version: 1`, adiciona `config.mcp.enabled: false` quando ausente e anuncia o caminho da cópia de segurança do original.
+- O MCP adota na próxima chamada o vínculo reaprovado com `sc ai action enable <id> --mcp` para uma ferramenta já publicada com o mesmo YAML.
+- Adiciona `sc ai mcp --instance <nome>` para identificar processos de clientes diferentes. Ao bloquear um YAML reaprovado em uma conexão antiga, o erro indica a instância e o PID a reconectar.
+- Os vínculos das actions aceitam `exclude.tags` e `exclude.hosts` para filtrar os alvos. A prévia mostra os aliases excluídos e os motivos.
+- Os vínculos aceitam `hosts` para selecionar uma lista de aliases. O SC aplica `access: read_only` ou `access: read_write` ao efeito declarado da action antes de conectar.
+- Adiciona `sc ai mcp start`, `status`, `logs` e `stop` para diagnosticar e encerrar sessões MCP por perfil. Seus logs ficam em `logs/mcp/` dentro do perfil.
+- Novos logs dos túneis são gravados em `~/.sshControl/logs/tunnels/`.
+- Actions com `effect: read` aceitam um subconjunto dos alvos aprovados por chamada, via `--host` na CLI ou pelo filtro de aliases no MCP.
 
 ## [1.2.2] - 2026-12-27
 

@@ -152,6 +152,16 @@ func TestInvalidRolePreventsPlan(t *testing.T) {
 		{"host: alpha\nvalues: {}\n", "values.context"},
 		{"host: unknown\nvalues: {context: prod}\n", "alias"},
 		{"tags: [absent]\nvalues: {context: prod}\n", "nenhum host"},
+		{"host: alpha\nvalues: {context: prod}\nexclude: []\n", "exclude deve ser um mapa"},
+		{"host: alpha\nvalues: {context: prod}\nexclude: {host: [beta]}\n", "exclude.host"},
+		{"host: alpha\nvalues: {context: prod}\nexclude: {hosts: beta}\n", "exclude.hosts"},
+		{"host: alpha\nvalues: {context: prod}\nexclude: {tags: [123]}\n", "exclude.tags"},
+		{"host: alpha\nvalues: {context: prod}\nexclude: {hosts: [' ']}\n", "exclude.hosts"},
+		{"host: alpha\nvalues: {context: prod}\nexclude: {tags: [\"\\0\"]}\n", "sem NUL"},
+		{"host: alpha\nvalues: {context: prod}\nexclude: {tags: [], tags: [linux]}\n", "already defined"},
+		{"host: alpha\nvalues: {context: prod}\nexclude: {hosts: null}\n", "!!null"},
+		{"host: alpha\nvalues: {context: prod}\nexclude: {hosts: [alpha]}\n", "removem todos"},
+		{"values: {context: prod}\nexclude: {hosts: [alpha]}\n", "exatamente um"},
 	} {
 		dir := newTestProfile(t, test.binding)
 		catalog, err := Discover(dir)

@@ -26,7 +26,7 @@ func NewActionCommand() *cobra.Command {
 		Short: "Valida, habilita e executa actions do perfil local",
 		PersistentPreRunE: func(command *cobra.Command, _ []string) error {
 			if command.Flags().Changed("ignore-host-key") {
-				return fmt.Errorf("--ignore-host-key não é aceito em action %s", command.Name())
+				return fmt.Errorf("--ignore-host-key não é aceito em sc ai action %s", command.Name())
 			}
 			return nil
 		},
@@ -35,6 +35,7 @@ func NewActionCommand() *cobra.Command {
 		Use: "list", Short: "Lista as actions disponíveis no perfil", Args: cobra.NoArgs, SilenceUsage: true, RunE: listActions,
 	}, &cobra.Command{
 		Use: "disable <id>", Short: "Revoga a aprovação local de uma action", Args: cobra.ExactArgs(1), SilenceUsage: true,
+		Long: "Revoga a aprovação da action para CLI e MCP e preserva qualquer definição YAML local.",
 		RunE: func(command *cobra.Command, args []string) error {
 			dir, err := config.GetConfigDir()
 			if err != nil {
@@ -45,9 +46,9 @@ func NewActionCommand() *cobra.Command {
 				return err
 			}
 			if !removed {
-				_, err = fmt.Fprintf(command.OutOrStdout(), "Sem aprovação ativa para %s.\n", args[0])
+				_, err = fmt.Fprintf(command.OutOrStdout(), "Sem aprovação ativa para %s. O comando preserva o YAML local, se houver.\n", args[0])
 			} else {
-				_, err = fmt.Fprintf(command.OutOrStdout(), "Action desabilitada: %s\n", args[0])
+				_, err = fmt.Fprintf(command.OutOrStdout(), "Action desabilitada: %s\nO comando preserva o YAML local, se houver.\n", args[0])
 			}
 			return err
 		},
@@ -102,7 +103,7 @@ func newActionValidateCommand() *cobra.Command {
 }
 
 func newActionRunCommand() *cobra.Command {
-	var rawParameters []string
+	var rawParameters, hosts []string
 	var dryRun, jsonOutput bool
 	command := &cobra.Command{
 		Use: "run <id>", Short: "Executa uma action aprovada no perfil local", Args: cobra.ExactArgs(1), SilenceUsage: true,
@@ -123,19 +124,19 @@ func newActionRunCommand() *cobra.Command {
 			if err != nil {
 				return fail(err)
 			}
-			plan, err := resolved.Plan(provided)
+			plan, err := resolved.PlanForHosts(provided, hosts)
 			if err != nil {
 				return fail(err)
 			}
 			if dryRun {
-				return printActionPlan(out, dir, resolved, plan.Args, plan.Parameters, jsonOutput)
+				return printActionPlan(out, dir, resolved, plan.Targets, plan.Args, plan.Parameters, jsonOutput)
 			}
 			approvals, err := actions.ReadApprovals(dir)
 			if err != nil {
 				return fail(err)
 			}
 			if !approvals[id].Allows(resolved, false) {
-				return fail(fmt.Errorf("action %q sem aprovação válida. Revise com sc action enable %s", id, id))
+				return fail(fmt.Errorf("action %q sem aprovação válida. Revise com sc ai action enable %s", id, id))
 			}
 			ctx, cancel := signal.NotifyContext(command.Context(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
@@ -143,6 +144,7 @@ func newActionRunCommand() *cobra.Command {
 		},
 	}
 	command.Flags().StringArrayVar(&rawParameters, "param", nil, "Parâmetro no formato nome=valor (repetível)")
+	command.Flags().StringArrayVar(&hosts, "host", nil, "Alias do plano de uma action de leitura (repetível)")
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "Mostra argumentos e destinos sem conectar")
 	command.Flags().BoolVar(&jsonOutput, "json", false, "Escreve o resultado em JSON")
 	return command
@@ -156,13 +158,13 @@ func newActionEnableCommand() *cobra.Command {
 			in, ok := command.InOrStdin().(*os.File)
 			out, outputFile := command.OutOrStdout().(*os.File)
 			if !ok || !outputFile || !term.IsTerminal(int(in.Fd())) || !term.IsTerminal(int(out.Fd())) {
-				return errors.New("action enable exige revisão e confirmação em um terminal")
+				return errors.New("sc ai action enable exige revisão e confirmação em um terminal")
 			}
 			dir, resolved, err := resolveLocalAction(command, args[0])
 			if err != nil {
 				return err
 			}
-			if err := printActionPlan(out, dir, resolved, resolved.PreviewArgs, nil, false); err != nil {
+			if err := printActionPlan(out, dir, resolved, resolved.Targets, resolved.PreviewArgs, nil, false); err != nil {
 				return err
 			}
 			scope := "CLI"

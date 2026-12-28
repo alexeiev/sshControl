@@ -61,17 +61,99 @@ command: ["uptime"]
 		{"flag de SSH", []string{"--ignore-host-key", file}, "--ignore-host-key não é aceito", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			args := append([]string{"-test.run=^TestCLIHelperProcess$", "--", "action", "validate"}, test.args...)
-			process := exec.CommandContext(t.Context(), os.Args[0], args...)
-			process.Env = append(os.Environ(), "SSHCONTROL_TEST_CLI_PROCESS=1", "SCCONFIG="+profile)
-			output, err := process.CombinedOutput()
-			if (err != nil) != test.fail || !strings.Contains(string(output), test.want) {
-				t.Fatalf("sc action validate: %v\n%s", err, output)
+			for _, prefix := range [][]string{{"ai", "action", "validate"}, {"action", "validate"}} {
+				process := mcpCLIProcess(t.Context(), profile, append(prefix, test.args...)...)
+				output, err := process.CombinedOutput()
+				if (err != nil) != test.fail || !strings.Contains(string(output), test.want) {
+					t.Fatalf("sc %v: %v\n%s", prefix, err, output)
+				}
 			}
 		})
 	}
 	if _, err := os.Stat(profile); !os.IsNotExist(err) {
 		t.Fatalf("o perfil ausente não deveria ser criado; Stat: %v", err)
+	}
+}
+
+func TestAIMenuAndSkillWithoutProfile(t *testing.T) {
+	dir := t.TempDir()
+	profile := filepath.Join(dir, "perfil-ainda-ausente")
+	run := func(args ...string) string {
+		t.Helper()
+		process := mcpCLIProcess(t.Context(), profile, args...)
+		process.Dir = dir
+		var diagnostics bytes.Buffer
+		process.Stderr = &diagnostics
+		output, err := process.Output()
+		if err != nil || diagnostics.Len() != 0 {
+			t.Fatalf("sc %v: %v, stderr %q", args, err, diagnostics.String())
+		}
+		return string(output)
+	}
+	rootHelp := run("--help")
+	if !strings.Contains(rootHelp, "\n  ai ") || strings.Contains(rootHelp, "\n  ia ") ||
+		strings.Contains(rootHelp, "\n  action ") || strings.Contains(rootHelp, "\n  mcp ") {
+		t.Fatalf("menu principal inesperado:\n%s", rootHelp)
+	}
+	submenu := run("ai")
+	for _, name := range []string{"action", "catalog", "mcp", "skill"} {
+		if !strings.Contains(submenu, "\n  "+name+" ") {
+			t.Fatalf("sc ai sem %s:\n%s", name, submenu)
+		}
+	}
+	catalogHelp := run("ai", "catalog")
+	for _, name := range []string{"list", "show", "install", "update"} {
+		if !strings.Contains(catalogHelp, "\n  "+name+" ") {
+			t.Fatalf("ajuda do catálogo sem %s na saída não interativa:\n%s", name, catalogHelp)
+		}
+	}
+	skill := run("ai", "skill")
+	if !strings.HasPrefix(skill, "---\nname: sshcontrol\n") || !strings.Contains(skill, "sc ai action validate") ||
+		!strings.Contains(skill, "id: openshift.node_usage") || !strings.Contains(skill, "host: ocp-admin-exemplo") ||
+		strings.Contains(skill, "](references/") || strings.Contains(skill, "](assets/") || strings.Contains(skill, "](../") {
+		t.Fatal("sc ai skill não gerou um SKILL.md autônomo")
+	}
+	if legacy := run("ia", "skill"); legacy != skill {
+		t.Fatal("o alias ia deve exportar a mesma skill")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("sc ai criou arquivos no diretório de trabalho ou no perfil: %v, %v", entries, err)
+	}
+}
+
+func TestCLIHelpUsesPortuguese(t *testing.T) {
+	profile := filepath.Join(t.TempDir(), "perfil-ainda-ausente")
+	for _, test := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"--help"}, []string{"Uso:", "sc [opções] [host]", "Exemplos:", "Comandos disponíveis:", "Opções:", "Use o sc com seu agente de IA",
+			"Gera o script de autocompletar para o shell escolhido", "Exibe a ajuda de um comando", "Exibe a ajuda deste comando"}},
+		{[]string{"help", "ai"}, []string{"sc ai [comando]", "Use o sc com seu agente de IA", "Apelidos:", "Opções globais:"}},
+		{[]string{"port-forward", "--help"}, []string{`(padrão "127.0.0.1")`, "[opções]"}},
+		{[]string{"completion", "--help"}, []string{"Consulte a ajuda de cada shell", "bash", "zsh", "fish", "powershell"}},
+		{[]string{"completion", "bash", "--help"}, []string{"O script depende do pacote bash-completion", "--no-descriptions", "Omite as descrições das sugestões"}},
+		{[]string{"completion", "zsh", "--help"}, []string{"Para carregar o script na sessão atual", "source <(sc completion zsh)"}},
+		{[]string{"completion", "fish", "--help"}, []string{"Para carregar o script em novas sessões", "sc completion fish | source"}},
+		{[]string{"completion", "powershell", "--help"}, []string{"Para carregar o script na sessão atual", "Out-String | Invoke-Expression"}},
+	} {
+		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
+			output, err := mcpCLIProcess(t.Context(), profile, test.args...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("ajuda: %v\n%s", err, output)
+			}
+			for _, text := range test.want {
+				if !strings.Contains(string(output), text) {
+					t.Errorf("ajuda sem %q:\n%s", text, output)
+				}
+			}
+			for _, english := range []string{"Usage:", "Available Commands:", "Global Flags:", "[flags]", "(default ", "help for ", "Generate the autocompletion script"} {
+				if strings.Contains(string(output), english) {
+					t.Errorf("ajuda contém %q em inglês:\n%s", english, output)
+				}
+			}
+		})
 	}
 }
 

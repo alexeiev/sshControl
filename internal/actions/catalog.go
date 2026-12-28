@@ -21,6 +21,11 @@ type Entry struct {
 	revision   [sha256.Size]byte
 }
 
+// DefinitionRevision identifica os bytes exatos da definição lida do catálogo.
+func (entry Entry) DefinitionRevision() [sha256.Size]byte {
+	return entry.revision
+}
+
 type Catalog struct {
 	Entries  []Entry
 	Warnings []error

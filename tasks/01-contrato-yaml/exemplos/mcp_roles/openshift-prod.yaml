@@ -1,0 +1,4 @@
+host: ocp-admin
+jump_host: bastion-prod
+values:
+  kube_context: empresa-ocp-prod

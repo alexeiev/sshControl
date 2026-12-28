@@ -1,12 +1,14 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/alexeiev/sshControl/config"
+	"github.com/alexeiev/sshControl/internal/communitycatalog"
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -76,6 +78,25 @@ func (i hostItem) Description() string {
 	return desc
 }
 
+type menuCatalog interface {
+	CheckNews(context.Context) (communitycatalog.News, error)
+	AcknowledgeNews(context.Context, []string) error
+}
+
+type catalogNewsMsg communitycatalog.News
+type catalogNewsRenderedMsg struct{}
+
+const menuKeyHint = "Pressione '/' para filtrar, 'Enter' para conectar, 'q' para sair"
+const menuTimeFormat = "02/01/2006 15:04:05"
+
+func renderMenuBanner(version string, fields ...string) string {
+	heading := titleStyle.Render("🚀 SSH Control")
+	if version != "" {
+		heading += " " + infoStyle.Render(version)
+	}
+	return bannerStyle.Render(strings.Join(append([]string{heading}, fields...), "  |  "))
+}
+
 // model representa o estado da aplicação
 type model struct {
 	list            list.Model
@@ -93,6 +114,12 @@ type model struct {
 	proxyEnabled    bool
 	verbose         bool
 	hostKeyOptions  HostKeyOptions
+
+	catalog           menuCatalog
+	catalogCtx        context.Context
+	catalogNews       communitycatalog.News
+	catalogAckPending bool
+	catalogAckSent    bool
 }
 
 // ShowInteractive exibe o menu interativo usando bubbletea
@@ -143,7 +170,11 @@ func ShowInteractive(cfg *config.ConfigFile, selectedUser *config.User, jumpHost
 	l.SetShowStatusBar(false)
 	l.SetFilteringEnabled(false)
 
+	catalogCtx, cancelCatalog := context.WithCancel(context.Background())
+	defer cancelCatalog()
 	m := model{
+		catalog:      communitycatalog.NewClient(),
+		catalogCtx:   catalogCtx,
 		list:         l,
 		filter:       ti,
 		filterActive: false,
@@ -161,6 +192,7 @@ func ShowInteractive(cfg *config.ConfigFile, selectedUser *config.User, jumpHost
 	}
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	finalModel, err := p.Run()
+	cancelCatalog()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Erro ao executar o menu: %v\n", err)
 		os.Exit(1)
@@ -206,11 +238,68 @@ func ShowInteractive(cfg *config.ConfigFile, selectedUser *config.User, jumpHost
 }
 
 func (m model) Init() tea.Cmd {
-	return nil
+	if m.catalog == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		news, err := m.catalog.CheckNews(m.catalogCtx)
+		if err != nil || len(news.IDs) == 0 {
+			return nil
+		}
+		return catalogNewsMsg(news)
+	}
+}
+
+func (m model) catalogNotice() string {
+	if m.filterActive || m.quitting || m.selectedHost != nil || m.list.Height() < 2 || len(m.catalogNews.IDs) == 0 {
+		return ""
+	}
+	var notice string
+	count := len(m.catalogNews.IDs)
+	switch {
+	case m.catalogNews.Initial && count == 1:
+		notice = "1 action no catálogo · sc ai catalog list"
+	case m.catalogNews.Initial:
+		notice = fmt.Sprintf("%d actions no catálogo · sc ai catalog list", count)
+	case count == 1:
+		notice = "1 nova action no catálogo · sc ai catalog list"
+	default:
+		notice = fmt.Sprintf("%d novas actions no catálogo · sc ai catalog list", count)
+	}
+	for _, keys := range []string{menuKeyHint, "/ filtra · Enter conecta · q sai", "/ Enter q"} {
+		line := notice + "  |  " + keys
+		if lipgloss.Width(line) <= m.list.Width() {
+			return line
+		}
+	}
+	return ""
+}
+
+func (m *model) queueCatalogAck() tea.Cmd {
+	if m.catalogAckPending || m.catalogAckSent || m.catalogNotice() == "" {
+		return nil
+	}
+	m.catalogAckPending = true
+	// O renderer agrupa quadros. Dê tempo para exibir a faixa antes de confirmar.
+	return tea.Tick(150*time.Millisecond, func(time.Time) tea.Msg { return catalogNewsRenderedMsg{} })
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case catalogNewsMsg:
+		m.catalogNews = communitycatalog.News(msg)
+		cmd := m.queueCatalogAck()
+		return m, cmd
+	case catalogNewsRenderedMsg:
+		m.catalogAckPending = false
+		if m.catalog == nil || m.catalogAckSent || m.catalogNotice() == "" {
+			return m, nil
+		}
+		m.catalogAckSent = true
+		return m, func() tea.Msg {
+			_ = m.catalog.AcknowledgeNews(m.catalogCtx, m.catalogNews.IDs)
+			return nil
+		}
 	case tea.KeyMsg:
 		// Se está filtrando
 		if m.filterActive {
@@ -219,10 +308,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.filterActive = false
 				m.filter.SetValue("")
 				m.list.SetItems(m.allItems)
-				return m, nil
+				cmd := m.queueCatalogAck()
+				return m, cmd
 			case "enter":
 				m.filterActive = false
-				return m, nil
+				cmd := m.queueCatalogAck()
+				return m, cmd
 			default:
 				var cmd tea.Cmd
 				m.filter, cmd = m.filter.Update(msg)
@@ -258,15 +349,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	var cmd tea.Cmd
 	m.list, cmd = m.list.Update(msg)
-	return m, cmd
+	ack := m.queueCatalogAck()
+	return m, tea.Batch(cmd, ack)
 }
 
 func (m model) View() string {
 	if m.quitting {
 		return ""
 	}
-
-	now := time.Now()
 
 	// Informação do usuário SSH
 	sshUserInfo := infoStyle.Render("not configured")
@@ -291,25 +381,24 @@ func (m model) View() string {
 		proxyStatus = infoStyle.Render("Not Configured")
 	}
 
-	banner := fmt.Sprintf(
-		"%s %s  |  SSH User: %s  |  Jump Host: %s  |  Proxy: %s  |  %s",
-		titleStyle.Render("🚀 SSH Control"),
-		infoStyle.Render(fmt.Sprintf("%s", m.version)),
-		sshUserInfo,
-		jumpHostStatus,
-		proxyStatus,
-		now.Format("02/01/2006 15:04:05"),
+	banner := renderMenuBanner(m.version,
+		"SSH User: "+sshUserInfo,
+		"Jump Host: "+jumpHostStatus,
+		"Proxy: "+proxyStatus,
+		time.Now().Format(menuTimeFormat),
 	)
 
 	// Filtro
 	filterView := ""
 	if m.filterActive {
 		filterView = "\n" + m.filter.View() + "\n"
+	} else if notice := m.catalogNotice(); notice != "" {
+		filterView = "\n" + infoStyle.Render(notice) + "\n"
 	} else {
-		filterView = "\n" + infoStyle.Render("Pressione '/' para filtrar, 'Enter' para conectar, 'q' para sair") + "\n"
+		filterView = "\n" + infoStyle.Render(menuKeyHint) + "\n"
 	}
 
-	return bannerStyle.Render(banner) + filterView + "\n" + m.list.View()
+	return banner + filterView + "\n" + m.list.View()
 }
 
 // applyFilter filtra os items baseado no texto digitado

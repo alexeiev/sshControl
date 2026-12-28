@@ -13,7 +13,7 @@ import (
 	"github.com/alexeiev/sshControl/internal/actions"
 )
 
-func printActionPlan(out io.Writer, profileDir string, action actions.ResolvedAction, args []string, effective map[string]int, asJSON bool) error {
+func printActionPlan(out io.Writer, profileDir string, action actions.ResolvedAction, targets []actions.Destination, args []string, effective map[string]int, asJSON bool) error {
 	deadline := action.Definition.Timeout
 	if deadline == "" {
 		deadline = "30s"
@@ -23,9 +23,12 @@ func printActionPlan(out io.Writer, profileDir string, action actions.ResolvedAc
 			ID              string                       `json:"action_id"`
 			ProfileDir      string                       `json:"profile_dir"`
 			Description     string                       `json:"description"`
+			Effect          string                       `json:"effect,omitempty"`
+			Access          string                       `json:"access,omitempty"`
 			Examples        []string                     `json:"examples,omitempty"`
 			Args            []string                     `json:"argv"`
 			Targets         []actions.Destination        `json:"targets"`
+			ExcludedHosts   []actions.ExcludedHost       `json:"excluded_hosts,omitempty"`
 			Parameters      map[string]actions.Parameter `json:"parameters,omitempty"`
 			ParameterValues map[string]int               `json:"parameter_values,omitempty"`
 			Output          actions.OutputSpec           `json:"output"`
@@ -33,19 +36,39 @@ func printActionPlan(out io.Writer, profileDir string, action actions.ResolvedAc
 			Fingerprint     string                       `json:"fingerprint"`
 		}{
 			ID: action.Definition.ID, ProfileDir: profileDir, Description: action.Definition.Description,
-			Examples: action.Definition.Examples, Args: args, Targets: action.Targets, Parameters: action.Definition.Parameters,
+			Effect: action.Definition.Effect, Access: action.Access,
+			Examples: action.Definition.Examples, Args: args, Targets: targets, ExcludedHosts: action.ExcludedHosts,
+			Parameters:      action.Definition.Parameters,
 			ParameterValues: effective, Output: action.Definition.Output, Timeout: deadline, Fingerprint: action.Fingerprint,
 		})
 	}
 	var text strings.Builder
 	fmt.Fprintf(&text, "Action %s — %q\nPerfil: %q\nArgumentos: %q\nPrazo: %s\n", action.Definition.ID, action.Definition.Description, profileDir, args, deadline)
+	if action.Definition.Effect != "" {
+		fmt.Fprintf(&text, "Efeito declarado: %s\n", action.Definition.Effect)
+	}
+	if action.Access != "" {
+		fmt.Fprintf(&text, "Acesso do vínculo: %s\n", action.Access)
+	}
 	for _, example := range action.Definition.Examples {
 		fmt.Fprintf(&text, "  Exemplo: %q\n", example)
 	}
-	for _, target := range action.Targets {
+	for _, target := range targets {
 		fmt.Fprintf(&text, "  %q %q", target.Name, sshEndpoint(target.Endpoint))
 		if target.Jump != nil {
 			fmt.Fprintf(&text, " via %q", sshEndpoint(*target.Jump))
+		}
+		text.WriteByte('\n')
+	}
+	for _, host := range action.ExcludedHosts {
+		fmt.Fprintf(&text, "  Excluído %q", host.Name)
+		switch {
+		case host.ByHost && len(host.MatchedTags) > 0:
+			fmt.Fprintf(&text, " por alias e tags %q", host.MatchedTags)
+		case host.ByHost:
+			text.WriteString(" por alias")
+		default:
+			fmt.Fprintf(&text, " por tags %q", host.MatchedTags)
 		}
 		text.WriteByte('\n')
 	}
