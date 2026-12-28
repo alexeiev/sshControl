@@ -62,6 +62,7 @@ Para ver exemplos de uso e manual completo, execute: sc man`,
   sc -s @tag1 @tag2            # Lista servidores que possuem todas as tags
   sc -s @users                 # Lista apenas os usuários com seus índices
   sc -u1 <host>                # Usa o usuário de índice 1 do config
+  sc ai                        # Exibe os comandos de integração com IA
   sc man                       # Exibe manual completo com exemplos`,
 	Args: cobra.ArbitraryArgs,
 	Run:  runCommand,
@@ -256,10 +257,26 @@ CONFIGURAÇÃO
   O sc cria a estrutura do perfil quando necessário e migra configurações antigas
   sem schema_version, preservando uma cópia antes da gravação.
   As actions ficam em mcp/ e os vínculos locais em mcp_roles/.
-  Use sc action validate <arquivo> para validar uma action sem carregar o perfil.
-  Com config.mcp.enabled: true, sc mcp expõe via stdio as actions aprovadas
-  com sc action enable <id> --mcp. O cliente MCP inicia esse comando.
-  Os logs e o estado dos tunnels permanecem em ~/.sshControl/tunnels.
+  Use host, hosts ou tags no vínculo para selecionar alvos. O bloco exclude
+  retira destinos dessa seleção. O campo access controla o effect da action.
+  Use sc ai action validate <arquivo> para validar uma action sem carregar o perfil.
+  Use sc ai action run <id> --host <alias> para limitar uma action de leitura
+  aos aliases informados. Repita --host para cada alias do plano aprovado.
+  Com config.mcp.enabled: true, sc ai mcp expõe via stdio as actions aprovadas
+  com sc ai action enable <id> --mcp. O cliente MCP inicia esse comando.
+  Reaprove um vínculo alterado com --mcp para usá-lo na próxima chamada.
+  Reconecte o cliente ao adicionar uma action ou mudar sua definição YAML.
+  O cliente pode chamar sc ai mcp start --instance <nome>.
+  Use sc ai mcp status, sc ai mcp logs --pid <pid> e sc ai mcp stop --pid <pid>.
+  Salve a saída de sc ai skill no arquivo SKILL.md de seu agente de IA.
+  Use sc ai catalog list, show <id> e install <id> para obter actions
+  do catálogo público. Revise o vínculo e aprove a action no perfil local.
+  Use sc ai catalog para abrir a lista interativa no terminal.
+  Use sc ai catalog list --refresh para atualizar o índice em cache.
+  Use sc ai catalog update <id> para revisar novidades e atualizar com backup.
+  Os logs MCP ficam em logs/mcp/ dentro do perfil.
+  Os logs dos tunnels ficam em ~/.sshControl/logs/tunnels/ e o estado
+  dos tunnels fica em ~/.sshControl/tunnels/.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -520,8 +537,12 @@ func init() {
 	rootCmd.AddCommand(cpCmd)
 	rootCmd.AddCommand(pfCmd)
 	rootCmd.AddCommand(tunnelCmd)
-	rootCmd.AddCommand(cmd.NewActionCommand())
-	rootCmd.AddCommand(cmd.NewMCPCommand(version))
+	rootCmd.AddCommand(cmd.NewAICommand(version, buildDate, gitCommit, writeAgentSkill))
+	legacyAction := cmd.NewActionCommand()
+	legacyAction.Hidden = true
+	legacyMCP := cmd.NewMCPCommand(version, buildDate, gitCommit)
+	legacyMCP.Hidden = true
+	rootCmd.AddCommand(legacyAction, legacyMCP)
 	tunnelCmd.AddCommand(tunnelStopCmd)
 	tunnelCmd.AddCommand(tunnelStatusCmd)
 	cpCmd.AddCommand(cpDownCmd)
@@ -1481,6 +1502,7 @@ func tunnelStateDirOrExit() string {
 }
 
 func main() {
+	localizeCLIHelp(rootCmd)
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
 	}

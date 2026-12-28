@@ -8,6 +8,7 @@
     "schema_version": {"type": "integer", "const": 1},
     "id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}\\.[a-z][a-z0-9_]{0,31}$"},
     "description": {"$ref": "#/$defs/nonBlank"},
+    "effect": {"type": "string", "enum": ["read", "write"]},
     "target": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$"},
     "examples": {
       "type": "array",

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +29,208 @@ func TestTunnelStateDirIgnoresSCCONFIG(t *testing.T) {
 		want := filepath.Join(home, ".sshControl", "tunnels")
 		if err != nil || got != want {
 			t.Fatalf("TunnelStateDir() = %q, %v; esperado %q", got, err, want)
+		}
+	}
+}
+
+const testTunnelLogDaemonEnv = "SC_TEST_TUNNEL_LOG_DAEMON"
+
+func TestTunnelLogDaemonHelper(t *testing.T) {
+	if os.Getenv(testTunnelLogDaemonEnv) != "1" {
+		return
+	}
+	_, _ = fmt.Fprintln(os.Stdout, "stdout do tunnel")
+	_, _ = fmt.Fprintln(os.Stderr, "stderr do tunnel")
+	ready := os.NewFile(tunnelReadyFD, "tunnel-ready")
+	if _, err := fmt.Fprintln(ready, "OK "+strconv.Quote("proxy.conf")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ready.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTunnelBackgroundLogUsesPrivateHomeDirectory(t *testing.T) {
+	home := t.TempDir()
+	customProfile := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SCCONFIG", customProfile)
+	t.Setenv(testTunnelLogDaemonEnv, "1")
+	stateDir, err := TunnelStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(stateDir), 0755); err != nil {
+		t.Fatal(err)
+	}
+	logName := "prod_jump_1.log"
+	legacyPath := filepath.Join(stateDir, logName)
+	legacyLog, err := os.OpenFile(legacyPath, os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = legacyLog.Close() }()
+	_, _ = fmt.Fprintln(legacyLog, "log histórico")
+
+	session := NewTunnelSession(&SSHConnection{User: "teste", Host: "localhost", Port: 22}, "prod jump/1", 4000)
+	out := captureCommandOutput(t, func() {
+		err = session.StartBackground(stateDir, []string{"-test.run=^TestTunnelLogDaemonHelper$"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logsDir := filepath.Join(home, ".sshControl", "logs")
+	tunnelLogsDir := filepath.Join(logsDir, "tunnels")
+	logPath := filepath.Join(tunnelLogsDir, logName)
+	if !strings.Contains(out, logPath) {
+		t.Fatalf("caminho novo ausente da saída: %q", out)
+	}
+	for path, want := range map[string]os.FileMode{logsDir: 0700, tunnelLogsDir: 0700, logPath: 0600} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != want {
+			t.Errorf("%s: permissões = %o; esperado %o", path, info.Mode().Perm(), want)
+		}
+	}
+	logged, err := os.ReadFile(logPath)
+	if err != nil || !bytes.Contains(logged, []byte("stdout do tunnel")) || !bytes.Contains(logged, []byte("stderr do tunnel")) {
+		t.Fatalf("log do tunnel = %q, erro = %v", logged, err)
+	}
+
+	// Um descritor de um processo anterior continua gravando no mesmo log.
+	_, _ = fmt.Fprintln(legacyLog, "log da sessão anterior ainda aberta")
+	historical, err := os.ReadFile(legacyPath)
+	if err != nil || string(historical) != "log histórico\nlog da sessão anterior ainda aberta\n" {
+		t.Fatalf("log legado = %q, erro = %v", historical, err)
+	}
+	if _, err := os.Lstat(filepath.Join(customProfile, "logs")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("diretório de logs apareceu no perfil: %v", err)
+	}
+}
+
+func TestTunnelLogAcceptsSymlinkAsHomeRoot(t *testing.T) {
+	target := t.TempDir()
+	home := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(target, home); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	file, err := openTunnelLog("jump")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(target, ".sshControl", "logs", "tunnels", "jump.log")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTunnelLogRejectsSymlinks(t *testing.T) {
+	for _, path := range []string{
+		".sshControl",
+		".sshControl/logs",
+		".sshControl/logs/tunnels",
+		".sshControl/logs/tunnels/jump.log",
+	} {
+		t.Run(path, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			link := filepath.Join(home, path)
+			target := t.TempDir()
+			if filepath.Base(link) == "jump.log" {
+				target = filepath.Join(target, "original")
+				if err := os.WriteFile(target, []byte("preservar"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.MkdirAll(filepath.Dir(link), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+
+			file, err := openTunnelLog("jump")
+			if err == nil {
+				_ = file.Close()
+				t.Fatal("abriu o log através de um link simbólico")
+			}
+			if filepath.Base(link) == "jump.log" {
+				data, err := os.ReadFile(target)
+				if err != nil || string(data) != "preservar" {
+					t.Fatalf("destino alterado: %q, erro = %v", data, err)
+				}
+			} else {
+				contents, err := os.ReadDir(target)
+				if err != nil || len(contents) != 0 {
+					t.Fatalf("diretório de destino alterado: %v, erro = %v", contents, err)
+				}
+			}
+		})
+	}
+}
+
+func TestTunnelLogRejectsUnsafeExistingFilesAndDirectories(t *testing.T) {
+	for _, reason := range []string{"diretório público", "arquivo público", "hard link"} {
+		t.Run(reason, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			dir := filepath.Join(home, ".sshControl", "logs", "tunnels")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "jump.log")
+			target := path
+			if reason == "hard link" {
+				target = filepath.Join(home, "original")
+			}
+			if err := os.WriteFile(target, []byte("preservar"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			switch reason {
+			case "diretório público":
+				err = os.Chmod(dir, 0755)
+			case "arquivo público":
+				err = os.Chmod(path, 0644)
+			case "hard link":
+				err = os.Link(target, path)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			file, err := openTunnelLog("jump")
+			if err == nil {
+				_ = file.Close()
+				t.Fatal("abriu o log com o caminho inseguro")
+			}
+			data, err := os.ReadFile(target)
+			if err != nil || string(data) != "preservar" {
+				t.Fatalf("destino alterado: %q, erro = %v", data, err)
+			}
+		})
+	}
+}
+
+func TestTunnelLogSanitizesDotNamesBeforeJoining(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, name := range []string{".", ".."} {
+		file, err := openTunnelLog(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = file.Close()
+		if want := filepath.Join(home, ".sshControl", "logs", "tunnels", name+".log"); file.Name() != want {
+			t.Fatalf("nome %q resolveu para %q; esperado %q", name, file.Name(), want)
 		}
 	}
 }

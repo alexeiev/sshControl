@@ -8,7 +8,9 @@ Abra PRs de funcionalidades, correções e documentação para a branch `dev` do
 
 Para mudanças que afetam o uso da CLI ou o formato da configuração, vale abrir uma [issue](https://github.com/alexeiev/sshControl/issues) ou um PR em rascunho para alinhar o comportamento antes de concluir a implementação.
 
-Para compartilhar uma action, siga o [guia do catálogo comunitário](catalog/README.md). Ele descreve a estrutura da entrada, as amostras offline e a revisão do PR.
+Para compartilhar uma action, siga o [guia do catálogo público sshcontrol-mcp](https://github.com/alexeiev/sshcontrol-mcp#contribuir). Ele descreve a estrutura da entrada, as amostras offline e a revisão do PR no repositório do catálogo.
+
+Ao publicar uma nova entrada no catálogo, atualize a seção [Contribuidores do catálogo](README.md#contribuidores-do-catálogo) com o autor e o link da action publicada.
 
 Instale Git e use o patch mais recente da série do Go indicada em [`go.mod`](go.mod). Faça um fork no GitHub e substitua `SEU_USUARIO` pelo seu usuário nos comandos abaixo.
 

@@ -212,6 +212,64 @@ func TestActionSSHStrictHostKeys(t *testing.T) {
 	}
 }
 
+func TestActionSSHReportsRemoteCommandRestriction(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		args []string
+		exit int
+	}{
+		{name: "consulta permitida", args: []string{"uptime"}},
+		{name: "escrita negada", args: []string{"touch", "marcador-de-teste"}, exit: 126},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			serverConfig, keyPath := newActionTestSSHConfig(t, "deploy")
+			address, key, closed := startActionTestSSHServer(t, serverConfig, func(incoming ssh.NewChannel) {
+				channel, requests, err := incoming.Accept()
+				if err != nil {
+					return
+				}
+				defer func() { _ = channel.Close() }()
+				request, open := <-requests
+				if !open {
+					return
+				}
+				var payload struct{ Command string }
+				if request.Type != "exec" || ssh.Unmarshal(request.Payload, &payload) != nil {
+					_ = request.Reply(false, nil)
+					return
+				}
+				_ = request.Reply(true, nil)
+				// O destino só concede a operação de consulta.
+				status := struct{ Status uint32 }{126}
+				if payload.Command == "'uptime'" {
+					status.Status = 0
+					_, _ = io.WriteString(channel, "uptime de teste\n")
+				} else {
+					_, _ = io.WriteString(channel.Stderr(), "comando bloqueado no destino\n")
+				}
+				_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(status))
+			})
+			connection := actionTestConnection(t, address, keyPath)
+			connection.HostKeyOptions.KnownHostsFile = trustedTestHostKeys(t, map[string]ssh.PublicKey{address: key})
+			var stdout, stderr bytes.Buffer
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			exit, err := runActionSSH(ctx, connection, test.args, &stdout, &stderr)
+			var remoteExit *ssh.ExitError
+			if exit == nil || *exit != test.exit || (test.exit != 0 && !errors.As(err, &remoteExit)) {
+				t.Fatalf("código = %v, erro = %v, esperado = %d", exit, err, test.exit)
+			}
+			if test.exit == 0 && (err != nil || stdout.String() != "uptime de teste\n") {
+				t.Fatalf("consulta não retornou dados: %q, %v", &stdout, err)
+			}
+			if test.exit != 0 && (stdout.Len() != 0 || !strings.Contains(stderr.String(), "bloqueado no destino")) {
+				t.Fatalf("escrita deveria ser bloqueada: stdout = %q, stderr = %q", &stdout, &stderr)
+			}
+			waitForActionTestClose(t, closed)
+		})
+	}
+}
+
 func TestActionSSHTimeoutClosesTransports(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

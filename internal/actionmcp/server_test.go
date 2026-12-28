@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -87,12 +88,16 @@ func approve(t *testing.T, dir, id string, mcpScope bool) {
 
 func connect(t *testing.T, dir string, diagnostics io.Writer, run actions.SSHRunner) *mcp.ClientSession {
 	t.Helper()
-	return connectWithContext(t, t.Context(), dir, diagnostics, run)
+	return connectWithContext(t, t.Context(), dir, "", diagnostics, run)
 }
 
-func connectWithContext(t *testing.T, serverCtx context.Context, dir string, diagnostics io.Writer, run actions.SSHRunner) *mcp.ClientSession {
+func connectWithContext(t *testing.T, serverCtx context.Context, dir, instance string, diagnostics io.Writer, run actions.SSHRunner) *mcp.ClientSession {
 	t.Helper()
-	server, err := NewServer(serverCtx, dir, "teste", diagnostics, run)
+	var logger *log.Logger
+	if diagnostics != nil {
+		logger = log.New(diagnostics, "", 0)
+	}
+	server, err := NewServer(serverCtx, dir, "teste", instance, logger, nil, run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +138,7 @@ func TestMCPDesabilitadoAntesDeVarrerCatalogo(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "config.yaml", fmt.Sprintf(configTemplate, false))
 	writeFile(t, dir, "mcp", "arquivo no lugar do catálogo")
-	if _, err := NewServer(t.Context(), dir, "teste", nil, nil); err != errDisabled {
+	if _, err := NewServer(t.Context(), dir, "teste", "", nil, nil, nil); err != errDisabled {
 		t.Fatalf("erro inesperado: %v", err)
 	}
 }
@@ -210,40 +215,200 @@ func TestMCPPublicaSomenteAprovacoesValidas(t *testing.T) {
 
 func TestMCPRevalidaDerivaRevogacaoEFlag(t *testing.T) {
 	dir := createProfile(t)
+	definition := strings.Replace(sampleAction, `"uptime",`, `"uptime", {binding: context, flag: "--context"},`, 1)
+	writeFile(t, dir, "mcp/linux.yaml", definition)
+	writeFile(t, dir, "mcp_roles/fleet.yaml", "host: alpha\nvalues: {context: antigo}\n")
+	approve(t, dir, "linux.health", true)
+	runs := make(chan []string, callBurst)
+	run := func(_ context.Context, target actions.Destination, args []string, _, _ io.Writer) (*int, error) {
+		runs <- append([]string{target.Name}, args...)
+		return new(0), nil
+	}
+	session := connect(t, dir, nil, run)
+	before := tools(t, session)
+	if len(before) != 1 {
+		t.Fatal("definição inicial ausente")
+	}
+
+	args := map[string]int{"limit": 3}
+	assertUnavailable := func(session *mcp.ClientSession) {
+		t.Helper()
+		if !call(t, session, "sc.linux.health", args).IsError || len(tools(t, session)) != 0 {
+			t.Fatal("action indisponível foi aceita ou listada")
+		}
+	}
+	writeFile(t, dir, "mcp_roles/fleet.yaml", "host: beta\nvalues: {context: novo}\n")
+	assertUnavailable(session)
+	if _, err := actions.Disable(dir, "linux.health"); err != nil {
+		t.Fatal(err)
+	}
+	assertUnavailable(session)
+	approve(t, dir, "linux.health", false)
+	assertUnavailable(session)
+	if len(runs) != 0 {
+		t.Fatal("runner chamado sem aprovação MCP para o novo plano")
+	}
+
+	approve(t, dir, "linux.health", true)
+	if result := call(t, session, "sc.linux.health", args); result.IsError {
+		t.Fatalf("novo vínculo deve funcionar sem nova listagem: %+v", result)
+	}
+	select {
+	case got := <-runs:
+		want := []string{"beta", "uptime", "--context=novo", "--units=3", "--limit=3"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("plano executado: %v, esperado: %v", got, want)
+		}
+	default:
+		t.Fatal("runner não recebeu o novo plano")
+	}
+	if after := tools(t, session); !reflect.DeepEqual(before, after) {
+		t.Fatalf("metadados da ferramenta mudaram: %+v", after)
+	}
+
+	writeFile(t, dir, "config.yaml", fmt.Sprintf(configTemplate, false))
+	assertUnavailable(session)
+	writeFile(t, dir, "config.yaml", fmt.Sprintf(configTemplate, true))
+	assertUnavailable(session)
+	if len(tools(t, connect(t, dir, nil, run))) != 1 || len(runs) != 0 {
+		t.Fatal("religar o MCP só deve republicar após reconexão")
+	}
+}
+
+func TestMCPRevalidaAcessoEListaDeHosts(t *testing.T) {
+	dir := createProfile(t)
+	const readID = "linux.health"
+	const writeID = "linux.change"
+	const rolePath = "mcp_roles/fleet.yaml"
+	writeFile(t, dir, "mcp/linux.yaml", `schema_version: 1
+id: linux.health
+description: Consulta o estado
+effect: read
+target: fleet
+command: ["uptime"]
+`)
+	writeFile(t, dir, "mcp/change.yaml", `schema_version: 1
+id: linux.change
+description: Altera estado no executor simulado
+effect: write
+target: fleet
+command: ["fixture-write"]
+`)
+	const selection = "hosts: [alpha, beta]\nexclude: {hosts: [beta]}\n"
+	writeFile(t, dir, rolePath, selection+"access: read_write\n")
+	approve(t, dir, readID, true)
+	approve(t, dir, writeID, true)
+
+	runs := make(chan string, callBurst)
+	session := connect(t, dir, nil, func(_ context.Context, target actions.Destination, args []string, _, _ io.Writer) (*int, error) {
+		runs <- target.Name + ":" + strings.Join(args, " ")
+		return new(0), nil
+	})
+	initial := tools(t, session)
+	if len(initial) != 2 || initial[0].Name != "sc."+writeID || initial[1].Name != "sc."+readID {
+		t.Fatalf("publicação inicial incompleta: %+v", initial)
+	}
+
+	writeFile(t, dir, rolePath, selection+"access: read_only\n")
+	approve(t, dir, readID, true)
+	listed := tools(t, session)
+	if len(listed) != 1 || listed[0].Name != "sc."+readID {
+		t.Fatalf("a role read_only deveria publicar somente a leitura: %+v", listed)
+	}
+	if result := call(t, session, initial[0].Name, nil); !result.IsError || len(runs) != 0 {
+		t.Fatalf("a chamada em cache de escrita deveria falhar sem execução: %+v", result)
+	}
+	assertRead := func(host string) {
+		t.Helper()
+		if result := call(t, session, "sc."+readID, nil); result.IsError {
+			t.Fatalf("consulta autorizada falhou: %+v", result)
+		}
+		if len(runs) != 1 {
+			t.Fatalf("esperada uma execução no host %s, obtidas %d", host, len(runs))
+		}
+		if got := <-runs; got != host+":uptime" {
+			t.Fatalf("plano executado: %s, esperado: %s:uptime", got, host)
+		}
+	}
+	assertRead("alpha")
+
+	writeFile(t, dir, rolePath, "hosts: [beta]\naccess: read_only\n")
+	if result := call(t, session, "sc."+readID, nil); !result.IsError || len(runs) != 0 {
+		t.Fatalf("a lista de hosts alterada precisa de reaprovação: %+v", result)
+	}
+	if listed := tools(t, session); len(listed) != 0 {
+		t.Fatalf("a lista de hosts sem aprovação permaneceu publicada: %+v", listed)
+	}
+	approve(t, dir, readID, true)
+	assertRead("beta")
+}
+
+func TestMCPDefinicaoMudadaENovaActionExigemReconexao(t *testing.T) {
+	dir := createProfile(t)
 	approve(t, dir, "linux.health", true)
 	var runs atomic.Int32
 	run := func(context.Context, actions.Destination, []string, io.Writer, io.Writer) (*int, error) {
 		runs.Add(1)
 		return new(0), nil
 	}
-	session := connect(t, dir, nil, run)
-	assertUnavailable := func(session *mcp.ClientSession) {
-		t.Helper()
-		if len(tools(t, session)) != 0 || !call(t, session, "sc.linux.health", map[string]int{"limit": 3}).IsError {
-			t.Fatal("revisão antiga publicada ou aceita")
+	session := connectWithContext(t, t.Context(), dir, "editor-local", nil, run)
+	args := map[string]int{"limit": 3}
+
+	// Mesmo um comentário altera o digest da definição publicada.
+	writeFile(t, dir, "mcp/linux.yaml", sampleAction+"# alteração de comentário\n")
+	for _, cliOnly := range []bool{false, true} {
+		if cliOnly {
+			approve(t, dir, "linux.health", false)
+		}
+		result := call(t, session, "sc.linux.health", args)
+		if !result.IsError || !strings.Contains(result.Content[0].(*mcp.TextContent).Text, "Reaprove a revisão") {
+			t.Fatalf("revisão sem aprovação MCP deveria exigir reaprovação: %+v", result)
 		}
 	}
-	if len(tools(t, session)) != 1 {
-		t.Fatal("revisão inicial ausente")
+	approve(t, dir, "linux.health", true)
+	writeFile(t, dir, "mcp/new.yaml", strings.Replace(sampleAction, "linux.health", "linux.new", 1))
+	approve(t, dir, "linux.new", true)
+
+	result := call(t, session, "sc.linux.health", args)
+	message := result.Content[0].(*mcp.TextContent).Text
+	for _, want := range []string{"aprovação MCP da revisão atual está válida", "basta reconectar este cliente", "editor-local", fmt.Sprintf("PID %d", os.Getpid()), "cliente anunciado"} {
+		if !result.IsError || !strings.Contains(message, want) {
+			t.Fatalf("mensagem sem %q: %s", want, message)
+		}
+	}
+	if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "sc.linux.new", Arguments: args}); err == nil {
+		t.Fatal("action nova foi registrada antes da reconexão")
+	}
+	if len(tools(t, session)) != 0 || runs.Load() != 0 {
+		t.Fatal("definição nova ou modificada foi listada ou executada")
 	}
 
-	if _, err := actions.Disable(dir, "linux.health"); err != nil {
+	reconnected := connect(t, dir, nil, run)
+	if len(tools(t, reconnected)) != 2 || call(t, reconnected, "sc.linux.health", args).IsError || runs.Load() != 1 {
+		t.Fatal("nova sessão deveria listar e executar as novas revisões")
+	}
+}
+
+func TestMCPBloqueiaRedirecionamentoDoPerfil(t *testing.T) {
+	dir := createProfile(t)
+	other := createProfile(t)
+	approve(t, dir, "linux.health", true)
+	approve(t, other, "linux.health", true)
+	var runs atomic.Int32
+	run := func(context.Context, actions.Destination, []string, io.Writer, io.Writer) (*int, error) {
+		runs.Add(1)
+		return new(0), nil
+	}
+	session := connect(t, dir, nil, run)
+	if err := os.Rename(dir, filepath.Join(t.TempDir(), "original")); err != nil {
 		t.Fatal(err)
 	}
-	assertUnavailable(session)
-	writeFile(t, dir, "mcp_roles/fleet.yaml", "host: beta\n")
-	approve(t, dir, "linux.health", true)
-	assertUnavailable(session)
-	second := connect(t, dir, nil, run)
-	if len(tools(t, second)) != 1 {
-		t.Fatal("revisão reaprovada não apareceu após reconexão")
+	if err := os.Symlink(other, dir); err != nil {
+		t.Fatal(err)
 	}
-	writeFile(t, dir, "config.yaml", fmt.Sprintf(configTemplate, false))
-	assertUnavailable(second)
-	writeFile(t, dir, "config.yaml", fmt.Sprintf(configTemplate, true))
-	assertUnavailable(second)
-	if len(tools(t, connect(t, dir, nil, run))) != 1 || runs.Load() != 0 {
-		t.Fatalf("reconexão ou revalidação incorreta. Execuções: %d", runs.Load())
+	result := call(t, session, "sc.linux.health", map[string]int{"limit": 3})
+	if !result.IsError || len(tools(t, session)) != 0 || runs.Load() != 0 {
+		t.Fatal("sessão aceitou aprovação de outro perfil com a mesma definição")
 	}
 }
 
@@ -300,7 +465,7 @@ func TestMCPCancelaExecucaoAoEncerrarServidor(t *testing.T) {
 	defer stop()
 	started := make(chan struct{})
 	stopped := make(chan struct{})
-	session := connectWithContext(t, serverCtx, dir, nil,
+	session := connectWithContext(t, serverCtx, dir, "", nil,
 		func(ctx context.Context, _ actions.Destination, _ []string, _, _ io.Writer) (*int, error) {
 			close(started)
 			<-ctx.Done()
@@ -415,5 +580,182 @@ output:
 	}
 	if len(rows) != 3 || rows[0]["highlighted"] != false || rows[1]["highlighted"] != true || rows[2]["cpu_percent"] != nil {
 		t.Fatalf("destaques inesperados: %+v", rows)
+	}
+}
+
+const hostSelectionAction = `schema_version: 1
+id: linux.health
+description: Consulta o estado
+effect: read
+target: fleet
+command: ["uptime"]
+`
+
+func TestMCPSelecionaHostsApenasDoPlanoAprovado(t *testing.T) {
+	dir := createProfile(t)
+	cfg := fmt.Sprintf(configTemplate, true) + "  - {name: gamma, host: g.example.org}\n  - {name: delta, host: d.example.org}\n"
+	writeFile(t, dir, "config.yaml", cfg)
+	writeFile(t, dir, "mcp/linux.yaml", hostSelectionAction)
+	const rolePath = "mcp_roles/fleet.yaml"
+	writeFile(t, dir, rolePath, "hosts: [alpha, beta, gamma, delta]\nexclude: {hosts: [gamma]}\naccess: read_only\n")
+	approve(t, dir, "linux.health", true)
+
+	var runs atomic.Int32
+	session := connect(t, dir, nil, func(_ context.Context, _ actions.Destination, _ []string, _, _ io.Writer) (*int, error) {
+		runs.Add(1)
+		return new(0), nil
+	})
+	list := tools(t, session)
+	if len(list) != 1 {
+		t.Fatalf("publicação inicial: %+v", list)
+	}
+	schema, err := json.Marshal(list[0].InputSchema)
+	if err != nil || !bytes.Contains(schema, []byte(`"minItems":1`)) ||
+		!bytes.Contains(schema, []byte(`"uniqueItems":true`)) || bytes.Contains(schema, []byte(`"enum"`)) {
+		t.Fatalf("esquema do filtro: %s (%v)", schema, err)
+	}
+
+	assertTargets := func(arguments any, want ...string) {
+		t.Helper()
+		before := runs.Load()
+		result := call(t, session, "sc.linux.health", arguments)
+		var output actions.Result
+		if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &output); result.IsError || err != nil {
+			t.Fatalf("chamada inesperada: %+v, %v", result, err)
+		}
+		var targets []string
+		for _, host := range output.Results {
+			targets = append(targets, host.Target)
+		}
+		if !reflect.DeepEqual(targets, want) || runs.Load()-before != int32(len(want)) {
+			t.Fatalf("alvos executados: %v, esperado: %v", targets, want)
+		}
+	}
+	assertTargets(nil, "alpha", "beta", "delta")
+	assertTargets(map[string]any{"hosts": []string{"beta"}}, "beta")
+	assertTargets(map[string]any{"hosts": []string{"delta", "alpha"}}, "alpha", "delta")
+
+	before := runs.Load()
+	for _, aliases := range [][]string{{"alpha", "gamma"}, {"alpha", "inventado"}, {"alpha", "alpha"}} {
+		result := call(t, session, "sc.linux.health", map[string]any{"hosts": aliases})
+		if !result.IsError || runs.Load() != before {
+			t.Fatalf("filtro inválido executou para %v: %+v", aliases, result)
+		}
+	}
+
+	// Embora alpha continue selecionável, uma mudança nos outros alvos
+	// ainda exige reaprovação do plano integral.
+	writeFile(t, dir, rolePath, "hosts: [alpha, beta]\naccess: read_only\n")
+	selection := map[string]any{"hosts": []string{"alpha"}}
+	if result := call(t, session, "sc.linux.health", selection); !result.IsError || runs.Load() != before {
+		t.Fatalf("chamada aceitou aprovação desatualizada: %+v", result)
+	}
+	approve(t, dir, "linux.health", true)
+	assertTargets(selection, "alpha")
+}
+
+func TestMCPRejeitaFiltroDeHostsMalformado(t *testing.T) {
+	dir := createProfile(t)
+	writeFile(t, dir, "mcp/linux.yaml", hostSelectionAction)
+	approve(t, dir, "linux.health", true)
+	var runs atomic.Int32
+	session := connect(t, dir, nil, func(context.Context, actions.Destination, []string, io.Writer, io.Writer) (*int, error) {
+		runs.Add(1)
+		return new(0), nil
+	})
+	for _, arguments := range []string{
+		`{"hosts":null}`, `{"hosts":[]}`, `{"hosts":[null]}`, `{"hosts":[""]}`, `{"hosts":[1]}`,
+		`{"hosts":"alpha"}`, `{"hosts":["alpha"],"hosts":["alpha"]}`,
+	} {
+		result := call(t, session, "sc.linux.health", json.RawMessage(arguments))
+		if !result.IsError || runs.Load() != 0 {
+			t.Fatalf("argumentos inválidos chegaram ao executor: %s: %+v", arguments, result)
+		}
+	}
+}
+
+func TestMCPPreservaParametroInteiroHosts(t *testing.T) {
+	dir := createProfile(t)
+	writeFile(t, dir, "mcp/linux.yaml", `schema_version: 1
+id: linux.health
+description: Consulta o estado
+effect: read
+target: fleet
+parameters:
+  hosts: {description: Contagem, type: integer, min: 1, max: 10}
+command: ["uptime", {parameter: hosts, flag: "--count"}]
+`)
+	approve(t, dir, "linux.health", true)
+	runs := make(chan []string, callBurst)
+	session := connect(t, dir, nil, func(_ context.Context, _ actions.Destination, args []string, _, _ io.Writer) (*int, error) {
+		runs <- args
+		return new(0), nil
+	})
+	list := tools(t, session)
+	if len(list) != 1 {
+		t.Fatalf("publicação inicial: %+v", list)
+	}
+	schema, err := json.Marshal(list[0].InputSchema)
+	if err != nil || !bytes.Contains(schema, []byte(`"_sc_hosts":{`)) ||
+		!bytes.Contains(schema, []byte(`"hosts":{"description":"Contagem","maximum":10,"minimum":1,"type":"integer"}`)) ||
+		!bytes.Contains(schema, []byte(`"required":["hosts"]`)) {
+		t.Fatalf("esquema mudou o parâmetro inteiro hosts: %s (%v)", schema, err)
+	}
+	assertCall := func(arguments string) {
+		t.Helper()
+		result := call(t, session, "sc.linux.health", json.RawMessage(arguments))
+		if result.IsError || len(runs) != 1 {
+			t.Fatalf("parâmetro inteiro ou filtro rejeitados: %+v", result)
+		}
+		if got := <-runs; !reflect.DeepEqual(got, []string{"uptime", "--count=3"}) {
+			t.Fatalf("argumentos inesperados: %v", got)
+		}
+	}
+	assertCall(`{"hosts":3}`)
+	assertCall(`{"hosts":3,"_sc_hosts":["alpha"]}`)
+	for _, arguments := range []string{
+		`{"hosts":["alpha"]}`, `{"_sc_hosts":["alpha"]}`, `{"hosts":3,"_sc_hosts":null}`,
+		`{"hosts":3,"hosts":4,"_sc_hosts":["alpha"]}`, `{"hosts":3,"_sc_hosts":["alpha"],"_sc_hosts":["alpha"]}`,
+	} {
+		if result := call(t, session, "sc.linux.health", json.RawMessage(arguments)); !result.IsError || len(runs) != 0 {
+			t.Fatalf("argumentos inválidos chegaram ao executor: %s: %+v", arguments, result)
+		}
+	}
+}
+
+func TestMCPFiltroDeHostsNaoSeAplicaASemEfeitoOuEscrita(t *testing.T) {
+	dir := createProfile(t)
+	legacy := strings.Replace(hostSelectionAction, "effect: read\n", "", 1)
+	writeFile(t, dir, "mcp/linux.yaml", legacy)
+	writeFile(t, dir, "mcp/change.yaml", `schema_version: 1
+id: linux.change
+description: Altera estado no executor simulado
+effect: write
+target: admin
+command: ["fixture-write"]
+`)
+	writeFile(t, dir, "mcp_roles/admin.yaml", "host: alpha\naccess: read_write\n")
+	approve(t, dir, "linux.health", true)
+	approve(t, dir, "linux.change", true)
+	var runs atomic.Int32
+	session := connect(t, dir, nil, func(context.Context, actions.Destination, []string, io.Writer, io.Writer) (*int, error) {
+		runs.Add(1)
+		return new(0), nil
+	})
+	list := tools(t, session)
+	if len(list) != 2 {
+		t.Fatalf("publicação inicial: %+v", list)
+	}
+	for _, tool := range list {
+		schema, err := json.Marshal(tool.InputSchema)
+		if err != nil || bytes.Contains(schema, []byte(`"hosts"`)) || bytes.Contains(schema, []byte(`"_sc_hosts"`)) {
+			t.Fatalf("filtro apareceu na ferramenta %s: %s (%v)", tool.Name, schema, err)
+		}
+		for _, parameter := range []string{"hosts", "_sc_hosts"} {
+			result := call(t, session, tool.Name, map[string]any{parameter: []string{"alpha"}})
+			if !result.IsError || runs.Load() != 0 {
+				t.Fatalf("filtro não autorizado chegou ao executor: %+v", result)
+			}
+		}
 	}
 }

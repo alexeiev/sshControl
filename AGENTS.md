@@ -107,3 +107,4 @@ O repositorio tem testes automatizados. Em mudancas de comportamento, cubra os c
 - Nao assuma suporte real a SSH agent sem implementar `SSHAgentClient.Signers()`.
 - Nao introduza regressao no modo interativo quando mexer na listagem de hosts; `autocreated` deve continuar oculto na TUI.
 - Mantenha comentarios e mensagens voltados ao usuario em portugues, que e o idioma predominante do projeto.
+- Use ingles nos nomes dos subcomandos e das flags da CLI. Mantenha em portugues as descricoes, os comentarios dos exemplos e os textos de ajuda, inclusive os gerados pelo Cobra.
